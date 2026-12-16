@@ -323,9 +323,18 @@ class _CalendarScreenState extends State<CalendarScreen> {
               ListTile(
                 leading: const Icon(Icons.pets_outlined),
                 title: Text(dog.dogName),
-                subtitle: dog.status == 'BOOKED'
+                // The note as well: "which dog?" is often "which of them was
+                // it I wrote that about".
+                subtitle: dog.status == 'BOOKED' && !dog.hasNotes
                     ? null
-                    : Text(dog.statusLabel),
+                    : Text(
+                        [
+                          if (dog.status != 'BOOKED') dog.statusLabel,
+                          if (dog.hasNotes) dog.notes.trim(),
+                        ].join(' · '),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                 onTap: () => Navigator.pop(sheetContext, dog),
               ),
             const SizedBox(height: 8),
@@ -1161,6 +1170,15 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 label: appointment.dogTemperamentDisplay,
                 compact: true,
               ),
+              if (appointment.hasNotes) ...[
+                const SizedBox(width: 8),
+                Icon(
+                  Icons.sticky_note_2_outlined,
+                  size: 16,
+                  color: context.mojo.accent,
+                  semanticLabel: 'Has a note',
+                ),
+              ],
             ],
           ),
           subtitle: Text(

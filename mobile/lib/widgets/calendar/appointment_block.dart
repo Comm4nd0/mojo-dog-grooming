@@ -64,24 +64,43 @@ class AppointmentBlock extends StatelessWidget {
             fontSize: metrics.blockFontSize,
             decoration: cancelled ? TextDecoration.lineThrough : null,
           ),
-          child: ClipRect(child: _content(context, height)),
+          child: ClipRect(child: _content(context, height, ink)),
         ),
       ),
     );
   }
 
-  Widget _content(BuildContext context, double height) {
+  Widget _content(BuildContext context, double height, Color ink) {
     final appointment = placed.appointment;
     final time = overrideTimeLabel ?? formatTime(appointment.startAt);
     // A household visit is one band with every dog on it.
     final names = placed.all.map((a) => a.dogName).join(', ');
 
+    // Any dog in the band: the note sits on one booking and the band is all
+    // of them, so reading only the leading one would hide the others'.
+    final noted = placed.all.any((a) => a.hasNotes);
+    final noteIcon = Icon(
+      Icons.sticky_note_2_outlined,
+      size: 12,
+      color: ink,
+      semanticLabel: 'Has a note',
+    );
+
     if (compact || height < 34) {
-      return Text(
+      final label = Text(
         compact ? names : '$time  $names',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(fontSize: compact ? 9.5 : metrics.blockFontSize),
+      );
+      if (!noted) return label;
+      // Beside the name where there is width for it, under it in a week
+      // column, which has none to spare.
+      if (!compact) return Row(children: [Expanded(child: label), noteIcon]);
+      if (height < 34) return label;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [label, noteIcon],
       );
     }
 
@@ -100,6 +119,8 @@ class AppointmentBlock extends StatelessWidget {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
             ),
+            if (noted)
+              Padding(padding: const EdgeInsets.only(right: 4), child: noteIcon),
             if (placed.companions.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(right: 4),

@@ -49,6 +49,12 @@ class GroomTimerSession {
   /// killed. It is spent with the session: written up or discarded, together.
   Map<String, dynamic> draft = {};
 
+  /// The booking notes already put in front of Jess for this groom, as
+  /// `bookingNotesKey` spells them. Kept with the session rather than the
+  /// screen, because she leaves and reopens the timer all through a groom and
+  /// a pop-up every time is one she would learn to dismiss unread.
+  String notesSeen = '';
+
   bool get isRunning => runningPhase != null;
 
   /// Whether anything has been put on the card yet.
@@ -103,6 +109,7 @@ class GroomTimerSession {
         'runningPhase': runningPhase,
         'runningSince': runningSince?.toIso8601String(),
         if (draft.isNotEmpty) 'draft': draft,
+        if (notesSeen.isNotEmpty) 'notesSeen': notesSeen,
       };
 
   /// Null when the blob has no usable dog in it.
@@ -128,6 +135,7 @@ class GroomTimerSession {
     if (data['draft'] is Map) {
       session.draft = Map<String, dynamic>.from(data['draft'] as Map);
     }
+    session.notesSeen = data['notesSeen']?.toString() ?? '';
     if (session.runningPhase == null || session.runningSince == null) {
       // Half a record is no record — a phase without its start stamp would
       // count from zero and read as though it had only just begun.
@@ -369,6 +377,15 @@ class GroomTimerService extends ChangeNotifier {
     session.draft = Map<String, dynamic>.from(draft);
     _persistSoon();
     notifyListeners();
+  }
+
+  /// Remember that these booking notes have been read for [dogId]'s groom —
+  /// see [GroomTimerSession.notesSeen].
+  void markNotesSeen(int dogId, String key) {
+    final session = sessionFor(dogId);
+    if (session == null || session.notesSeen == key) return;
+    session.notesSeen = key;
+    _persist();
   }
 
   /// Throw one dog's session away — after saving it, or when Jess says so.

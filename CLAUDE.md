@@ -64,7 +64,7 @@ python manage.py reset_link jess # a way back in when the superuser is locked ou
 Mobile:
 ```bash
 cd mobile && flutter pub get
-flutter analyze && flutter test  # 340 tests
+flutter analyze && flutter test  # 353 tests
 flutter run --dart-define=MOJO_API_BASE=http://192.168.1.20:8000/api
 ```
 
@@ -1064,6 +1064,19 @@ changed under phones that may have a groom on the clock, and there is a test for
   skipping it never loses it. A card pushed identical content is not a change
   (`_lastSent`), and drafts persist coalesced (`_persistSoon`) rather than per keystroke.
   `test/groom_card_on_the_clock_test.dart` holds it.
+- **A note on today's booking pops up when the timer is opened.** Jess: *"just added a note to
+  check one of their groins … will it come up and show me the notes? If not would we be able to
+  add a pop up for when the groom is"*. It did not: `Appointment.notes` was only ever drawn in
+  that booking's own edit form. `widgets/booking_notes.dart` is the rule — **the whole visit's
+  notes, not just this dog's**, because the note lives on one dog's booking and a household is
+  groomed interleaved; cancelled and completed bookings are left out. It shows once per groom
+  (`GroomTimerSession.notesSeen`, persisted, marked only after it is closed) and again if the
+  wording changes, and closes by its button rather than a stray tap. The words then stay on the
+  timer and on the groom card opened off it — shown there, **never copied onto the card**, whose
+  own notes the owner reads. A diary that could not be read says so rather than looking like "no
+  notes". The diary marks a booking that has one, and a visit's band is marked if *any* dog in
+  it does. It comes up when the timer is opened and at no other time: there is no push in this
+  app, so nothing reaches a locked phone.
 - Two places show a running timer, because a timer you can walk away from is one that gets
   left on: a bar above the tabs in `StaffShell`, and the timer button in the dog profile's
   book bar, which fills bright green and reads `TIMING · 12:34`. It was a floating button

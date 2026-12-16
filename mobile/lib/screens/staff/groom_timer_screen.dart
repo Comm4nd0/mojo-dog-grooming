@@ -7,6 +7,7 @@ import '../../models/models.dart' as models;
 import '../../services/data_service.dart';
 import '../../services/groom_timer_service.dart';
 import '../../services/service_locator.dart';
+import '../../widgets/booking_notes.dart';
 import '../../widgets/common.dart';
 import '../../widgets/offline_status.dart';
 import 'visit_record_screen.dart';
@@ -72,6 +73,13 @@ class _GroomTimerScreenState extends State<GroomTimerScreen> {
   /// exactly what it timed, which is what it has always done.
   int? _bookingBuffer;
 
+  /// What was written on today's booking, for this dog and any it came with.
+  List<models.Appointment> _notes = const [];
+
+  /// The diary could not be read, so whether there is a note is unknown.
+  /// Said on screen: silence here would read as "no notes".
+  bool _notesUnread = false;
+
   @override
   void initState() {
     super.initState();
@@ -101,6 +109,34 @@ class _GroomTimerScreenState extends State<GroomTimerScreen> {
       appointmentId: widget.appointmentId,
       usualMinutes: widget.usualMinutes,
     );
+    await _loadNotes();
+  }
+
+  /// Jess: *"just added a note to check one of their groins … would we be able
+  /// to add a pop up for when the groom is"*. Opening the timer is when the
+  /// groom is, so this is where it comes up — once per groom, and again only
+  /// if what is written changes.
+  Future<void> _loadNotes() async {
+    // A walk-in has no booking to have written anything on.
+    if (widget.dogId <= 0) return;
+    final List<models.Appointment> notes;
+    try {
+      notes = await loadNotesForGroom(_data, widget.dogId);
+    } catch (_) {
+      if (mounted) setState(() => _notesUnread = true);
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _notes = notes;
+      _notesUnread = false;
+    });
+    final key = bookingNotesKey(notes);
+    if (notes.isEmpty || _session?.notesSeen == key) return;
+    await showBookingNotes(context, notes);
+    // After it is closed, not before: an app killed with the pop-up still
+    // open has not shown anybody anything.
+    _timer.markNotesSeen(widget.dogId, key);
   }
 
   GroomTimerSession? get _session => _timer.sessionFor(widget.dogId);
@@ -159,6 +195,7 @@ class _GroomTimerScreenState extends State<GroomTimerScreen> {
             settle: () => _timer.timingsNow(widget.dogId),
             isRunning: () => _timer.sessionFor(widget.dogId)?.isRunning ?? false,
             record: Map<String, dynamic>.from(session.draft),
+            bookingNotes: _notes,
             onRecordChanged: (record) => _timer.setDraft(widget.dogId, record),
           ),
         ),
@@ -290,6 +327,22 @@ class _GroomTimerScreenState extends State<GroomTimerScreen> {
                   ],
                 ),
               ),
+              // Still here once the pop-up is closed — the note is read at
+              // the start and needed at the dog.
+              if (_notes.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: BookingNotesPanel(_notes),
+                ),
+              if (_notesUnread)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(
+                    "Couldn't check today's booking for notes. Look at the "
+                    'booking in the diary before you start.',
+                    style: TextStyle(fontSize: 12.5, color: context.mojo.muted),
+                  ),
+                ),
               // The other dogs on the clock right now. This is the shared
               // visit Jess described — bath one, crate-dry it, bath the next
               // — so the switch is one tap and nothing pauses on the way.

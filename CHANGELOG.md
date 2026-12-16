@@ -15,6 +15,9 @@ either on TestFlight or waiting for the first tag.
 
 ## [Unreleased]
 
+- Behind the counter, a note written on a booking now comes up when that groom
+  starts, for every dog in the visit, and bookings with a note are marked in the diary.
+
 - Adding a dog is simpler: leave handling unassessed until the first visit,
   start from recorded breed styles and expand individual instructions only when needed.
 

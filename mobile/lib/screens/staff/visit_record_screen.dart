@@ -8,6 +8,7 @@ import '../../services/data_service.dart';
 import '../../services/offline_store.dart';
 import '../../widgets/offline_status.dart';
 import '../../services/service_locator.dart';
+import '../../widgets/booking_notes.dart';
 import '../../widgets/common.dart';
 import '../../widgets/temperament_picker.dart';
 import 'problem_area_editor.dart';
@@ -88,6 +89,7 @@ class LiveGroom {
     required this.isRunning,
     required this.record,
     required this.onRecordChanged,
+    this.bookingNotes = const [],
   });
 
   final List<PhaseTiming> Function() phases;
@@ -95,6 +97,10 @@ class LiveGroom {
   final bool Function() isRunning;
   final Map<String, dynamic> record;
   final ValueChanged<Map<String, dynamic>> onRecordChanged;
+
+  /// What was written on today's booking — shown, never copied onto the
+  /// card. The card's own notes are read by the owner.
+  final List<Appointment> bookingNotes;
 }
 
 class _VisitRecordScreenState extends State<VisitRecordScreen> {
@@ -728,6 +734,10 @@ class _VisitRecordScreenState extends State<VisitRecordScreen> {
                     ),
                   ),
                   const SizedBox(height: 16),
+                  if (widget.liveGroom!.bookingNotes.isNotEmpty) ...[
+                    BookingNotesPanel(widget.liveGroom!.bookingNotes),
+                    const SizedBox(height: 16),
+                  ],
                 ],
 
                 // Asked only when nothing has answered it: a timed visit is a

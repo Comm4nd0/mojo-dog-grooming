@@ -1349,6 +1349,9 @@ class Appointment {
   /// Part of a household visit with at least one other dog still in it.
   bool get isSharedVisit => groupId != null && companionNames.isNotEmpty;
 
+  /// Whether anything was written on this booking.
+  bool get hasNotes => notes.trim().isNotEmpty;
+
   /// How long the slot is, as booked.
   ///
   /// Read this rather than `durationMinutes` when moving a booking: the
