@@ -332,14 +332,24 @@ class DataService {
   /// A new start shifts each by the same amount, keeping its own length; a
   /// new end sets every dog's end. Returns the server's warnings, prefixed
   /// with the dog — advisory, as always.
+  ///
+  /// [anchorId] is the booking [startAt] is the new start *of*. Always give
+  /// it with a start: the dog being moved is not always the first one in, and
+  /// without it the server takes the time as the earliest dog's. [align] puts
+  /// every dog at exactly this start and end, for bookings being made into
+  /// one visit.
   Future<List<BookingWarning>> updateBookingGroup(
     int id, {
     DateTime? startAt,
     DateTime? endAt,
+    int? anchorId,
+    bool align = false,
   }) async {
     final payload = await _api.patch('/booking-groups/$id/', {
       'start_at': ?startAt?.toUtc().toIso8601String(),
       'end_at': ?endAt?.toUtc().toIso8601String(),
+      'anchor': ?anchorId,
+      if (align) 'align': true,
     });
     final rows = (payload as Map<String, dynamic>)['warnings'] as List? ?? const [];
     return rows.map((row) => BookingWarning.fromJson(row as Map<String, dynamic>)).toList();
@@ -892,8 +902,16 @@ class DataService {
     return ApiClient.resultsOf(payload).map(IntakeSubmission.fromJson).toList();
   }
 
-  Future<void> approveIntake(int id, String clientUid) =>
-      _api.post('/intake-submissions/$id/approve/', {'client_uid': clientUid});
+  /// [clientUid] is only for somebody new. A form sent to a client already on
+  /// file goes onto their record, which has a UID.
+  Future<IntakeApplied> approveIntake(int id, {String? clientUid}) async {
+    final payload = await _api.post('/intake-submissions/$id/approve/', {
+      'client_uid': ?clientUid,
+    });
+    return IntakeApplied.fromJson(
+      (payload as Map<String, dynamic>)['applied'] as Map<String, dynamic>? ?? const {},
+    );
+  }
 
   Future<void> rejectIntake(int id, {String notes = ''}) =>
       _api.post('/intake-submissions/$id/reject/', {'review_notes': notes});

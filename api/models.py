@@ -1639,22 +1639,30 @@ class BookingGroup(models.Model):
         """
         return self.appointments.filter(status__in=Appointment.ACTIVE_STATUSES)
 
-    def reshape(self, start_at=None, end_at=None):
+    def reshape(self, start_at=None, end_at=None, anchor=None, align=False):
         """Move or resize every active member together.
 
         ``start_at`` alone shifts each member by the same delta, keeping
         its own length. ``end_at`` alone sets every member's end. Both set
         both. Returns the members touched.
+
+        ``anchor`` is the booking ``start_at`` is the new start *of*. Jess
+        edits or drags one dog, and that dog is not always the first in: with
+        no anchor the time she gave is taken as the earliest member's, and a
+        visit whose dogs arrive at different times moves by the wrong amount.
+
+        ``align`` puts every member at exactly ``start_at``, which is what
+        turning loose bookings into one visit means.
         """
         members = list(self.active_members())
         if not members or (start_at is None and end_at is None):
             return []
         # The delta is measured from the earliest member so a visit whose
         # members already start together moves as one.
-        anchor = min(m.start_at for m in members)
-        delta = (start_at - anchor) if start_at is not None else timedelta()
+        moved_from = anchor.start_at if anchor is not None else min(m.start_at for m in members)
+        delta = (start_at - moved_from) if start_at is not None else timedelta()
         for member in members:
-            member.start_at = member.start_at + delta
+            member.start_at = start_at if align else member.start_at + delta
             member.end_at = end_at if end_at is not None else member.end_at + delta
             if member.end_at <= member.start_at:
                 raise ValidationError({'end_at': 'The end must be after the start.'})

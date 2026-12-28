@@ -23,6 +23,7 @@ from django.utils import timezone
 from djoser.serializers import UserCreateSerializer as DjoserUserCreateSerializer
 from rest_framework import serializers
 
+from .intake import existing_dog
 from .models import (
     BlockedTime,
     BookingGroup,
@@ -58,6 +59,7 @@ from .models import (
     PhaseTiming,
     ProblemArea,
     REQUIRED_CONSENTS,
+    ReviewStatus,
     Service,
     ServiceType,
     TemperamentGrade,
@@ -1103,16 +1105,25 @@ class AppointmentSerializer(StaffOnlyFieldsMixin, serializers.ModelSerializer):
     def update(self, instance, validated_data):
         sent_end = 'end_at' in validated_data
         sent_price = 'price_quoted' in validated_data
-        # Whether the services changed at all — re-deriving on an unrelated
-        # edit (a note, a status) would overwrite figures Jess had adjusted.
+        # Whether what is being done actually changed. Being *sent* is not the
+        # same thing: the app's form posts the services with every save, so
+        # adding a note re-priced the booking at whatever the breed costs
+        # today, and the figure the owner had agreed to was gone.
         touched_services = 'services' in validated_data
+        changed = touched_services and (
+            {service.pk for service in validated_data['services']}
+            != set(instance.services.values_list('pk', flat=True))
+            or validated_data.get('dog', instance.dog) != instance.dog
+            or validated_data.get('service_type', instance.service_type) != instance.service_type
+        )
         appointment = super().update(instance, validated_data)
         if touched_services:
+            # Unchanged, this still fills a quote that was blank because
+            # nothing on the booking had a price yet. It replaces nothing.
             appointment.apply_service_defaults(
-                force_end=not sent_end, force_price=not sent_price,
+                force_end=changed and not sent_end, force_price=changed and not sent_price,
             )
         return appointment
-        read_only_fields = ['id', 'created_at', 'updated_at']
 
     def validate(self, data):
         start = data.get('start_at', getattr(self.instance, 'start_at', None))
@@ -1218,10 +1229,25 @@ class BookingGroupReshapeSerializer(serializers.Serializer):
 
     start_at = serializers.DateTimeField(required=False)
     end_at = serializers.DateTimeField(required=False)
+    anchor = serializers.PrimaryKeyRelatedField(
+        queryset=Appointment.objects.all(), required=False, allow_null=True,
+        help_text='The booking the new start is for. Blank = the earliest in the visit.',
+    )
+    align = serializers.BooleanField(
+        required=False, default=False,
+        help_text='Give every dog exactly this start and end, rather than moving each by the same amount.',
+    )
+
+    def validate_anchor(self, value):
+        if value is not None and value.group_id != self.context['group'].pk:
+            raise serializers.ValidationError('That booking is not part of this visit.')
+        return value
 
     def validate(self, data):
         if 'start_at' not in data and 'end_at' not in data:
             raise serializers.ValidationError('Give a new start, a new end, or both.')
+        if data.get('align') and not ('start_at' in data and 'end_at' in data):
+            raise serializers.ValidationError('Lining a visit up needs a start and an end.')
         if 'start_at' in data and 'end_at' in data and data['end_at'] <= data['start_at']:
             raise serializers.ValidationError(
                 {'end_at': 'The end time must be after the start time.'}
@@ -1632,10 +1658,26 @@ class IntakeInviteSerializer(serializers.ModelSerializer):
 class IntakeSubmissionSerializer(serializers.ModelSerializer):
     """Staff-facing view of a submitted intake form."""
 
+    # Who the form was sent to, when it was sent from a client's profile, and
+    # which dogs on it are already on file. Jess is deciding whether to let it
+    # change records she keeps, so the screen has to say which.
+    client = serializers.IntegerField(source='invite.client_id', read_only=True, default=None)
+    client_name = serializers.CharField(
+        source='invite.client.full_name', read_only=True, default=None,
+    )
+    dogs_on_file = serializers.SerializerMethodField()
+
+    def get_dogs_on_file(self, obj):
+        """One entry per dog on the form: is that dog already on the record?"""
+        if obj.status != ReviewStatus.PENDING:
+            return []
+        client = obj.invite.client if obj.invite_id else None
+        return [existing_dog(client, entry) is not None for entry in obj.dogs]
+
     class Meta:
         model = IntakeSubmission
         fields = [
-            'id', 'invite', 'first_name', 'last_name', 'email', 'phone', 'address', 'postcode',
+            'id', 'invite', 'client', 'client_name', 'dogs_on_file', 'first_name', 'last_name', 'email', 'phone', 'address', 'postcode',
             'emergency_contact_name', 'emergency_contact_phone',
             'dogs', 'consents', 'signature',
             'status', 'review_notes', 'reviewed_at', 'created_client', 'created_at',

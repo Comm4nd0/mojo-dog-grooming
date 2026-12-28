@@ -21,11 +21,17 @@ class BookingFormScreen extends StatefulWidget {
     super.key,
     this.appointment,
     required this.initialDate,
+    this.initialTime,
     this.initialDogId,
   });
 
   final Appointment? appointment;
   final DateTime initialDate;
+
+  /// The time tapped in the diary. Separate from [initialDate] because most
+  /// callers pass "now" for the day, and 14:37 is when a button was pressed
+  /// rather than a time anybody chose. Null starts the form at nine.
+  final TimeOfDay? initialTime;
 
   /// Pre-selects a dog on a new booking — set when arriving from that dog's
   /// profile. Ignored when editing, where the appointment supplies it.
@@ -128,6 +134,7 @@ class _BookingFormScreenState extends State<BookingFormScreen> {
       _notes.text = appointment.notes;
     } else {
       _date = widget.initialDate;
+      _time = widget.initialTime ?? _time;
       _dogId = widget.initialDogId;
     }
     _loadDogs();
@@ -255,7 +262,9 @@ class _BookingFormScreenState extends State<BookingFormScreen> {
       final end = check.suggestedEndAt;
       if (!mounted || end == null) return;
       // A visit's length is the household's, not this dog's services'.
-      if (_isVisit || _durationTouched) return;
+      // Nor when editing a dog that is in one: with "change the others" on,
+      // a length worked out from this dog's services would go to all of them.
+      if (_isVisit || _isVisitEdit || _durationTouched) return;
       setState(() => _durationMinutes = end.difference(_startAt).inMinutes);
     } catch (_) {
       // Leave the duration as it is rather than guessing.
@@ -319,6 +328,31 @@ class _BookingFormScreenState extends State<BookingFormScreen> {
 
       if (_isEditing) {
         final original = widget.appointment!;
+        // The rest of the visit first, if she asked. It moves together or not
+        // at all, with this dog as the one the new time belongs to. This dog's
+        // own save used to go first, and the visit was then measured from
+        // where it had already been moved to: an hour later put one dog at
+        // eleven and the others at ten, and another day left them behind.
+        //
+        // Only what changed is sent. A later start with the same length is a
+        // move, and each dog keeps its own length through it.
+        final startMoved = _startAt != original.startAt;
+        final lengthChanged =
+            _endAt.difference(_startAt) != original.endAt.difference(original.startAt);
+        final visitId = original.groupId;
+        final moveVisit = _isVisitEdit &&
+            _applyToVisit &&
+            visitId != null &&
+            (startMoved || lengthChanged);
+        var visitWarnings = const <BookingWarning>[];
+        if (moveVisit) {
+          visitWarnings = await _data.updateBookingGroup(
+            visitId,
+            startAt: startMoved ? _startAt : null,
+            endAt: lengthChanged ? _endAt : null,
+            anchorId: original.id,
+          );
+        }
         await _data.updateAppointment(original.id, {
           'dog': _dogId,
           'start_at': _startAt.toUtc().toIso8601String(),
@@ -339,7 +373,12 @@ class _BookingFormScreenState extends State<BookingFormScreen> {
               if (_linkIds.contains(other.id)) other.dogName,
           ].join(', ');
           if (_reshapeLinked && groupId != null) {
-            await _data.updateBookingGroup(groupId, startAt: _startAt, endAt: _endAt);
+            await _data.updateBookingGroup(
+              groupId,
+              startAt: _startAt,
+              endAt: _endAt,
+              align: true,
+            );
             if (mounted) {
               showSnack(
                 context,
@@ -351,26 +390,14 @@ class _BookingFormScreenState extends State<BookingFormScreen> {
             showSnack(context, 'Linked with $names as one visit.');
           }
         }
-        // Then the rest of the visit, if she asked. Only what actually
-        // moved is sent: a new end alone must not re-anchor every start.
-        final startMoved = _startAt != original.startAt;
-        final endMoved = _endAt != original.endAt;
-        final groupId = original.groupId;
-        if (_isVisitEdit && _applyToVisit && groupId != null && (startMoved || endMoved)) {
-          final visitWarnings = await _data.updateBookingGroup(
-            groupId,
-            startAt: startMoved ? _startAt : null,
-            endAt: endMoved ? _endAt : null,
+        if (moveVisit && mounted) {
+          final names = original.companionNames.join(', ');
+          showSnack(
+            context,
+            visitWarnings.isEmpty
+                ? 'Changed for $names too.'
+                : 'Changed for $names too — ${visitWarnings.first.message}',
           );
-          if (mounted) {
-            final names = original.companionNames.join(', ');
-            showSnack(
-              context,
-              visitWarnings.isEmpty
-                  ? 'Changed for $names too.'
-                  : 'Changed for $names too — ${visitWarnings.first.message}',
-            );
-          }
         }
       } else if (_repeat) {
         await _data.createBookingSeries(
@@ -528,7 +555,12 @@ class _BookingFormScreenState extends State<BookingFormScreen> {
       ),
     );
     if (confirmed != true) return;
-    await _data.deleteAppointment(widget.appointment!.id);
+    try {
+      await _data.deleteAppointment(widget.appointment!.id);
+    } catch (error) {
+      if (mounted) showSnack(context, error.toString(), isError: true);
+      return;
+    }
     if (mounted) Navigator.of(context).pop(true);
   }
 

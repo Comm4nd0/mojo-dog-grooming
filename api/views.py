@@ -103,6 +103,7 @@ from .models import (
     TodoItem,
     UserProfile,
 )
+from .intake import apply_submission
 from .passwords import build_reset_link, send_reset_email
 from .scheduling import blocked_time_refusal, booking_warnings, dogs_due, next_available_slots
 from .serializers import (
@@ -188,20 +189,6 @@ class IsSuperUser(BasePermission):
 
     def has_permission(self, request, view):
         return bool(request.user and request.user.is_authenticated and request.user.is_superuser)
-
-
-def _tristate(value):
-    """Read a yes/no/didn't-say off an intake submission's JSON.
-
-    Anything absent, null or empty stays ``None``. The intake page posts a
-    real ``true``/``false``/``null`` for the neutered question, but the JSON
-    is written by a browser we don't control, so strings are accepted too.
-    """
-    if value is None or value == '':
-        return None
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in ('true', 'yes', '1', 'on')
 
 
 class Conflict(APIException):
@@ -1168,7 +1155,7 @@ class DogDocumentViewSet(ClientScopedMixin, viewsets.ModelViewSet):
             from rest_framework.exceptions import PermissionDenied
 
             raise PermissionDenied('Only staff can delete documents.')
-        instance.file.delete(save=False)
+        # The file goes with the row — see api/signals.py.
         instance.delete()
 
     @action(detail=True, methods=['get'])
@@ -1238,6 +1225,9 @@ class AppointmentViewSet(ClientScopedMixin, viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     client_lookup = 'dog__client'
 
+    #: Everything a client's own request may set. See :meth:`perform_create`.
+    CLIENT_REQUEST_FIELDS = {'dog', 'start_at', 'service_type', 'services', 'notes'}
+
     def get_queryset(self):
         queryset = self.scope_to_client(super().get_queryset())
 
@@ -1277,6 +1267,15 @@ class AppointmentViewSet(ClientScopedMixin, viewsets.ModelViewSet):
         if client is None or dog is None or dog.client_id != client.pk:
             raise PermissionDenied('You can only request appointments for your own dogs.')
 
+        # What a client may say about a booking, and nothing else. The
+        # serializer is the one staff use, so without this a request could
+        # carry its own price - which approving kept and the invoice then
+        # billed - or name another household's visit to join. The length goes
+        # too: it is worked out from the dog and the services, and a
+        # one-minute request would otherwise slip past blocked-out time.
+        for field in set(serializer.validated_data) - self.CLIENT_REQUEST_FIELDS:
+            serializer.validated_data.pop(field)
+
         # A refusal, and the one place in the booking flow that is. Every
         # rule in scheduling.py warns because Jess is the one deciding; a
         # client asking for a time she has blocked out is asking for
@@ -1286,13 +1285,10 @@ class AppointmentViewSet(ClientScopedMixin, viewsets.ModelViewSet):
 
         data = serializer.validated_data
         start_at = data['start_at']
-        end_at = data.get('end_at')
-        if end_at is None:
-            minutes, _, _ = resolve_slot(
-                dog, data.get('service_type', ServiceType.GROOM), data.get('services', []),
-            )
-            end_at = start_at + timedelta(minutes=minutes)
-        refusal = blocked_time_refusal(start_at, end_at)
+        minutes, _, _ = resolve_slot(
+            dog, data.get('service_type', ServiceType.GROOM), data.get('services', []),
+        )
+        refusal = blocked_time_refusal(start_at, start_at + timedelta(minutes=minutes))
         if refusal is not None:
             raise ValidationError({'start_at': refusal})
         serializer.save(created_by=user, status=AppointmentStatus.REQUESTED)
@@ -1458,7 +1454,7 @@ class BookingGroupViewSet(viewsets.GenericViewSet):
 
     def partial_update(self, request, pk=None):
         group = self.get_object()
-        serializer = BookingGroupReshapeSerializer(data=request.data)
+        serializer = BookingGroupReshapeSerializer(data=request.data, context={'group': group})
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
@@ -1466,6 +1462,7 @@ class BookingGroupViewSet(viewsets.GenericViewSet):
             with transaction.atomic():
                 members = group.reshape(
                     start_at=data.get('start_at'), end_at=data.get('end_at'),
+                    anchor=data.get('anchor'), align=data.get('align', False),
                 )
         except DjangoValidationError as error:
             return Response(
@@ -2047,7 +2044,9 @@ class PublicIntakeFormView(APIView):
 
 
 class IntakeSubmissionViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = IntakeSubmission.objects.select_related('invite', 'created_client')
+    queryset = IntakeSubmission.objects.select_related(
+        'invite__client', 'created_client',
+    ).prefetch_related('invite__client__dogs')
     serializer_class = IntakeSubmissionSerializer
     permission_classes = [IsAdminUser]
 
@@ -2070,88 +2069,24 @@ class IntakeSubmissionViewSet(viewsets.ReadOnlyModelViewSet):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        uid = request.data.get('client_uid')
-        if not uid:
-            return Response(
-                {'detail': 'Give the new client a UID before approving.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if Client.objects.filter(uid=uid).exists():
-            return Response({'detail': f'UID "{uid}" is already in use.'}, status=status.HTTP_409_CONFLICT)
+        # A form sent from a client's own profile lands on that client. They
+        # have a UID already, so none is asked for and one sent is ignored.
+        existing = submission.invite.client if submission.invite_id else None
+        uid = str(request.data.get('client_uid') or '').strip()
+        if existing is None:
+            if not uid:
+                return Response(
+                    {'detail': 'Give the new client a UID before approving.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if Client.objects.filter(uid=uid).exists():
+                return Response(
+                    {'detail': f'UID "{uid}" is already in use.'},
+                    status=status.HTTP_409_CONFLICT,
+                )
 
         with transaction.atomic():
-            client = submission.invite.client if submission.invite and submission.invite.client else None
-            if client is None:
-                client = Client.objects.create(
-                    uid=uid,
-                    first_name=submission.first_name,
-                    last_name=submission.last_name,
-                    email=submission.email,
-                    phone=submission.phone,
-                    address=submission.address,
-                    postcode=submission.postcode,
-                    emergency_contact_name=submission.emergency_contact_name,
-                    emergency_contact_phone=submission.emergency_contact_phone,
-                )
-
-            # The consents were agreed when the form was sent, not when Jess
-            # got round to approving it, so they keep the submission's date.
-            for kind, agreed in (submission.consents or {}).items():
-                if kind not in ConsentKind.values:
-                    continue
-                Consent.objects.create(
-                    client=client,
-                    kind=kind,
-                    agreed=bool(agreed),
-                    signed_name=submission.signature,
-                    signed_at=submission.created_at,
-                    wording=ConsentKind(kind).label,
-                )
-
-            for entry in submission.dogs:
-                breed = None
-                breed_name = (entry.get('breed') or '').strip()
-                if breed_name:
-                    breed = Breed.objects.filter(name__iexact=breed_name).first()
-
-                dog = Dog.objects.create(
-                    client=client,
-                    name=entry.get('name', 'Unnamed'),
-                    breed=breed,
-                    breed_other='' if breed else breed_name,
-                    date_of_birth=entry.get('date_of_birth') or None,
-                    sex=entry.get('sex', ''),
-                    # Tri-state: an owner who skipped the question leaves it
-                    # null. `bool(entry.get(..., False))` used to turn "didn't
-                    # say" into "intact" on the way in, which is the exact
-                    # thing making the field nullable was meant to stop.
-                    is_neutered=_tristate(entry.get('is_neutered')),
-                    colour=entry.get('colour', ''),
-                    microchip_number=entry.get('microchip_number', ''),
-                    pref_body=entry.get('pref_body', ''),
-                    pref_feet=entry.get('pref_feet', ''),
-                    pref_tail=entry.get('pref_tail', ''),
-                    pref_face=entry.get('pref_face', ''),
-                    pref_ears=entry.get('pref_ears', ''),
-                    pref_skirt=entry.get('pref_skirt', ''),
-                    allergies=entry.get('allergies', ''),
-                    medications=entry.get('medications', ''),
-                    medical_issues=entry.get('medical_issues', ''),
-                    vaccinations=entry.get('vaccinations', ''),
-                    medical_notes=entry.get('medical_notes', ''),
-                    vet=entry.get('vet', ''),
-                    last_vet_visit=entry.get('last_vet_visit', ''),
-                    owner_grooming=entry.get('owner_grooming', ''),
-                    groom_expectations=entry.get('groom_expectations', ''),
-                    general_notes=entry.get('general_notes', ''),
-                )
-                for area in entry.get('problem_areas', []) or []:
-                    ProblemArea.objects.create(
-                        dog=dog,
-                        grid_cells=area.get('grid_cells', []),
-                        reason=area.get('reason', ''),
-                        source=ProblemArea.Source.INTAKE,
-                    )
+            client, summary = apply_submission(submission, uid=uid)
 
             submission.status = ReviewStatus.APPROVED
             submission.reviewed_by = request.user
@@ -2160,7 +2095,7 @@ class IntakeSubmissionViewSet(viewsets.ReadOnlyModelViewSet):
             submission.created_client = client
             submission.save()
 
-        return Response(self.get_serializer(submission).data)
+        return Response({**self.get_serializer(submission).data, 'applied': summary})
 
     @action(detail=True, methods=['post'])
     def reject(self, request, pk=None):

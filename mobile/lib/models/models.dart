@@ -2270,10 +2270,21 @@ class IntakeSubmission {
   final String lastName;
   final String email;
   final String phone;
+  final String address;
   final String postcode;
+  final String emergencyContactName;
+  final String emergencyContactPhone;
   final List<dynamic> dogs;
   final String status;
   final DateTime? createdAt;
+
+  /// Who the form was sent to, when it was sent from a client's profile.
+  /// Null is somebody new.
+  final int? clientId;
+  final String clientName;
+
+  /// For each of [dogs], whether that dog is already on the client's record.
+  final List<bool> dogsOnFile;
 
   const IntakeSubmission({
     required this.id,
@@ -2285,6 +2296,12 @@ class IntakeSubmission {
     required this.dogs,
     required this.status,
     this.createdAt,
+    this.address = '',
+    this.emergencyContactName = '',
+    this.emergencyContactPhone = '',
+    this.clientId,
+    this.clientName = '',
+    this.dogsOnFile = const [],
   });
 
   factory IntakeSubmission.fromJson(Map<String, dynamic> json) => IntakeSubmission(
@@ -2297,9 +2314,57 @@ class IntakeSubmission {
         dogs: (json['dogs'] as List?) ?? const [],
         status: json['status']?.toString() ?? 'PENDING',
         createdAt: _dateTime(json['created_at']),
+        address: json['address']?.toString() ?? '',
+        emergencyContactName: json['emergency_contact_name']?.toString() ?? '',
+        emergencyContactPhone: json['emergency_contact_phone']?.toString() ?? '',
+        clientId: (json['client'] as num?)?.toInt(),
+        clientName: json['client_name']?.toString() ?? '',
+        dogsOnFile: [
+          for (final on in (json['dogs_on_file'] as List?) ?? const []) on == true,
+        ],
       );
 
   String get fullName => '$firstName $lastName'.trim();
+
+  bool get isForExistingClient => clientId != null;
+
+  String get emergencyContact => [
+        emergencyContactName,
+        emergencyContactPhone,
+      ].where((part) => part.isNotEmpty).join(' · ');
+
+  bool isOnFile(int dogIndex) => dogIndex < dogsOnFile.length && dogsOnFile[dogIndex];
+}
+
+/// What approving an intake form did, for the line that says so.
+class IntakeApplied {
+  final List<String> dogsAdded;
+  final List<String> dogsUpdated;
+
+  /// Answers that differed from what was on file. Jess's own words are never
+  /// overwritten, so these went into the dog's general notes.
+  final int answersInNotes;
+
+  const IntakeApplied({
+    this.dogsAdded = const [],
+    this.dogsUpdated = const [],
+    this.answersInNotes = 0,
+  });
+
+  factory IntakeApplied.fromJson(Map<String, dynamic> json) => IntakeApplied(
+        dogsAdded: [for (final n in (json['dogs_added'] as List?) ?? const []) n.toString()],
+        dogsUpdated: [for (final n in (json['dogs_updated'] as List?) ?? const []) n.toString()],
+        answersInNotes: (json['answers_in_notes'] as num?)?.toInt() ?? 0,
+      );
+
+  String describe(String clientName, {required bool existing}) => [
+        existing ? '$clientName updated.' : '$clientName added.',
+        if (existing && dogsAdded.isNotEmpty) 'New: ${dogsAdded.join(', ')}.',
+        if (answersInNotes > 0)
+          '$answersInNotes answer${answersInNotes == 1 ? '' : 's'} differed from your '
+              'record, so ${answersInNotes == 1 ? 'it is' : 'they are'} in the general '
+              'notes for ${dogsUpdated.join(', ')}.',
+      ].join(' ');
 }
 
 class ClaimRequest {

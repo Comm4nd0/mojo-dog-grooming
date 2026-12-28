@@ -241,10 +241,15 @@ class _CalendarScreenState extends State<CalendarScreen> {
     if (changed == true) _load();
   }
 
-  Future<void> _openBooking({Appointment? existing, DateTime? at}) async {
+  /// [time] is a gap tapped on the axis; without one the form starts at nine.
+  Future<void> _openBooking({Appointment? existing, DateTime? at, TimeOfDay? time}) async {
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => BookingFormScreen(appointment: existing, initialDate: at ?? _selectedDay),
+        builder: (_) => BookingFormScreen(
+          appointment: existing,
+          initialDate: at ?? _selectedDay,
+          initialTime: time,
+        ),
       ),
     );
     if (saved == true) _load();
@@ -558,7 +563,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
               movingId: _movingId,
               onOpen: _openAppointment,
               onOpenVisit: _chooseFromVisit,
-              onCreateAt: (at) => _openBooking(at: at),
+              onCreateAt: (at) => _openBooking(at: at, time: TimeOfDay.fromDateTime(at)),
               onMove: _move,
             ),
           ),
@@ -1010,7 +1015,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
       }
 
       if (wholeVisit) {
-        await _data.updateBookingGroup(appointment.groupId!, startAt: newStart);
+        await _data.updateBookingGroup(
+          appointment.groupId!,
+          startAt: newStart,
+          anchorId: appointment.id,
+        );
         if (!mounted) return;
         final names = [appointment.dogName, ...appointment.companionNames].join(', ');
         showSnackWithUndo(
@@ -1074,7 +1083,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
   }) async {
     try {
       if (wholeVisit) {
-        await _data.updateBookingGroup(appointment.groupId!, startAt: original);
+        await _data.updateBookingGroup(
+          appointment.groupId!,
+          startAt: original,
+          anchorId: appointment.id,
+        );
       } else {
         await _data.updateAppointment(appointment.id, {
           'start_at': original.toUtc().toIso8601String(),

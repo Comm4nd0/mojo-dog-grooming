@@ -728,10 +728,29 @@ class _IntakeReviewScreenState extends State<IntakeReviewScreen> {
               '${submission.createdAt == null ? '' : ' · ${formatDate(submission.createdAt!)}'}',
             ),
             children: [
+              if (submission.isForExistingClient)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Text(
+                    'Already a client. Approving updates ${submission.clientName}\'s '
+                    'contact details and fills in blanks on their dogs. Anything you '
+                    'have written stays, and answers that differ go in the dog\'s '
+                    'general notes.',
+                    style: TextStyle(fontSize: 12.5, color: context.mojo.muted),
+                  ),
+                ),
               DetailRow(label: 'Email', value: submission.email),
               DetailRow(label: 'Phone', value: submission.phone),
+              if (submission.address.isNotEmpty)
+                DetailRow(label: 'Address', value: submission.address),
               DetailRow(label: 'Postcode', value: submission.postcode),
-              for (final dog in submission.dogs) _submittedDog(dog as Map<String, dynamic>),
+              if (submission.emergencyContact.isNotEmpty)
+                DetailRow(label: 'Emergency', value: submission.emergencyContact),
+              for (final (index, dog) in submission.dogs.indexed)
+                _submittedDog(
+                  dog as Map<String, dynamic>,
+                  onFile: submission.isForExistingClient ? submission.isOnFile(index) : null,
+                ),
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Row(
@@ -759,7 +778,9 @@ class _IntakeReviewScreenState extends State<IntakeReviewScreen> {
     );
   }
 
-  Widget _submittedDog(Map<String, dynamic> dog) {
+  /// [onFile] is whether the client already has this dog. Null when the
+  /// question doesn't arise, because the client is new.
+  Widget _submittedDog(Map<String, dynamic> dog, {bool? onFile}) {
     final areas = (dog['problem_areas'] as List?) ?? const [];
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -773,7 +794,18 @@ class _IntakeReviewScreenState extends State<IntakeReviewScreen> {
           if ((dog['breed']?.toString() ?? '').isNotEmpty)
             Text(dog['breed'].toString(),
                 style: Theme.of(context).textTheme.bodySmall),
-          for (final key in ['pref_body', 'pref_feet', 'pref_tail', 'pref_face', 'pref_ears', 'pref_skirt'])
+          if (onFile != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: InfoTag(
+                label: onFile ? 'Already on file' : 'New dog',
+                icon: onFile ? Icons.check : Icons.add,
+              ),
+            ),
+          for (final key in [
+            'allergies', 'medications', 'medical_issues', 'medical_notes', 'vet',
+            'pref_body', 'pref_feet', 'pref_tail', 'pref_face', 'pref_ears', 'pref_skirt',
+          ])
             if ((dog[key]?.toString() ?? '').isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
@@ -812,6 +844,11 @@ class _IntakeReviewScreenState extends State<IntakeReviewScreen> {
   }
 
   static String _prefLabel(String key) => switch (key) {
+        'allergies' => 'Allergies',
+        'medications' => 'Medication',
+        'medical_issues' => 'Medical issues',
+        'medical_notes' => 'Medical notes',
+        'vet' => 'Vet',
         'pref_body' => 'Body',
         'pref_feet' => 'Feet',
         'pref_tail' => 'Tail',
@@ -822,22 +859,36 @@ class _IntakeReviewScreenState extends State<IntakeReviewScreen> {
       };
 
   Future<void> _approve(IntakeSubmission submission) async {
-    final uid = await promptForText(
-      context,
-      title: 'Give this client a UID',
-      message: 'Approving creates ${submission.fullName} and their '
-          '${submission.dogs.length} dog${submission.dogs.length == 1 ? '' : 's'}.',
-      labelText: 'Client UID',
-      hintText: 'MOJO-015',
-      textCapitalization: TextCapitalization.characters,
-      confirmLabel: 'APPROVE',
-    );
-    if (uid == null || uid.isEmpty) return;
+    final existing = submission.isForExistingClient;
+    String? uid;
+    if (!existing) {
+      uid = await promptForText(
+        context,
+        title: 'Give this client a UID',
+        message: 'Approving creates ${submission.fullName} and their '
+            '${submission.dogs.length} dog${submission.dogs.length == 1 ? '' : 's'}.',
+        labelText: 'Client UID',
+        hintText: 'MOJO-015',
+        textCapitalization: TextCapitalization.characters,
+        confirmLabel: 'APPROVE',
+      );
+      if (uid == null || !mounted) return;
+      if (uid.trim().isEmpty) {
+        showSnack(context, 'Not approved. A new client needs a UID.', isError: true);
+        return;
+      }
+    }
 
     try {
-      await _data.approveIntake(submission.id, uid);
+      final applied = await _data.approveIntake(submission.id, clientUid: uid?.trim());
       if (!mounted) return;
-      showSnack(context, '${submission.fullName} added.');
+      showSnack(
+        context,
+        applied.describe(
+          existing ? submission.clientName : submission.fullName,
+          existing: existing,
+        ),
+      );
       _load();
     } catch (error) {
       if (mounted) showSnack(context, error.toString(), isError: true);
@@ -845,8 +896,68 @@ class _IntakeReviewScreenState extends State<IntakeReviewScreen> {
   }
 
   Future<void> _reject(IntakeSubmission submission) async {
-    await _data.rejectIntake(submission.id);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Reject the form from ${submission.fullName}?'),
+        content: const Text(
+          'Nothing on it is added to your records, and it leaves this list. '
+          'Nobody is told, so ring them if they need to send another.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('KEEP IT'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('REJECT', style: TextStyle(color: AppColors.error)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await _data.rejectIntake(submission.id);
+    } catch (error) {
+      if (mounted) showSnack(context, error.toString(), isError: true);
+      return;
+    }
+    if (!mounted) return;
     _load();
+    unawaited(_data.getPending());
+  }
+
+  Future<void> _rejectClaim(ClaimRequest claim) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Turn down ${claim.claimedName}?'),
+        content: const Text(
+          'Their login stays, but it is not linked to anybody\'s dogs or bookings.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('KEEP IT'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('TURN DOWN', style: TextStyle(color: AppColors.error)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await _data.rejectClaim(claim.id);
+    } catch (error) {
+      if (mounted) showSnack(context, error.toString(), isError: true);
+      return;
+    }
+    if (!mounted) return;
+    _load();
+    unawaited(_data.getPending());
   }
 
   Future<void> _approveClaim(ClaimRequest claim) async {
@@ -965,10 +1076,8 @@ class _IntakeReviewScreenState extends State<IntakeReviewScreen> {
               children: [
                 IconButton(
                   icon: const Icon(Icons.close, color: AppColors.error),
-                  onPressed: () async {
-                    await _data.rejectClaim(claim.id);
-                    _load();
-                  },
+                  tooltip: 'Turn down',
+                  onPressed: () => _rejectClaim(claim),
                 ),
                 IconButton(
                   icon: const Icon(Icons.check, color: AppColors.success),
