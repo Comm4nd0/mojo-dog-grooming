@@ -24,6 +24,10 @@ class _TodosScreenState extends State<TodosScreen> {
   final _data = getIt<DataService>();
 
   List<TodoItem> _todos = const [];
+
+  /// Part of each row's key, so a row whose delete failed comes back as a new
+  /// row. A swiped-away one stays swiped away for as long as its key lives.
+  int _swipes = 0;
   bool _loading = true;
   Object? _error;
 
@@ -119,7 +123,7 @@ class _TodosScreenState extends State<TodosScreen> {
 
   Widget _row(TodoItem todo) {
     return Dismissible(
-      key: ValueKey(todo.id),
+      key: ValueKey((todo.id, _swipes)),
       direction: DismissDirection.endToStart,
       background: Container(
         color: AppColors.error,
@@ -128,13 +132,19 @@ class _TodosScreenState extends State<TodosScreen> {
         child: const Icon(Icons.delete, color: Colors.white),
       ),
       onDismissed: (_) async {
-        await _data.deleteTodo(todo.id);
+        // Off the list now, as the swipe says it is. If the delete fails the
+        // reload puts it back, with the message to say why.
+        setState(() {
+          _swipes++;
+          _todos = _todos.where((row) => row.id != todo.id).toList();
+        });
+        await trySave(context, () => _data.deleteTodo(todo.id));
         _load();
       },
       child: CheckboxListTile(
         value: todo.isDone,
         onChanged: (value) async {
-          await _data.updateTodo(todo.id, {'is_done': value});
+          await trySave(context, () => _data.updateTodo(todo.id, {'is_done': value}));
           _load();
         },
         title: Text(

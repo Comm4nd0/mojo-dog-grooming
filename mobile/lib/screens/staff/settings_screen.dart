@@ -70,7 +70,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     SwitchListTile(
                       value: _settings!.invoicingVisibleToClients,
                       onChanged: (value) async {
-                        await _data.updateSettings({'invoicing_visible_to_clients': value});
+                        await trySave(context,
+                            () => _data.updateSettings({'invoicing_visible_to_clients': value}));
                         _load();
                       },
                       title: const Text('Show invoices to clients'),
@@ -385,10 +386,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       helperText: 'Leave blank for none — time to clean up between dogs',
       keyboardType: TextInputType.number,
     );
-    if (result == null) return;
-    await _data.updateSettings({
-      'booking_slot_buffer_minutes': result.isEmpty ? 0 : int.tryParse(result) ?? 0,
-    });
+    if (result == null || !mounted) return;
+    final typed = result.trim();
+    final minutes = typed.isEmpty ? 0 : int.tryParse(typed);
+    if (minutes == null || minutes < 0) {
+      showSnack(context, 'Not saved. That needs to be a whole number of minutes.', isError: true);
+      return;
+    }
+    await trySave(
+        context, () => _data.updateSettings({'booking_slot_buffer_minutes': minutes}));
     _load();
   }
 
@@ -416,8 +422,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           labelText: 'What the owner reads',
           maxLines: 5,
         );
-        if (result == null) return;
-        await _data.updateSettings({field: result.trim()});
+        if (result == null || !mounted) return;
+        await trySave(context, () => _data.updateSettings({field: result.trim()}));
         _load();
       },
     );
@@ -432,10 +438,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       helperText: 'Leave blank to book exactly what the timer measured',
       keyboardType: TextInputType.number,
     );
-    if (result == null) return;
-    await _data.updateSettings({
-      'groom_time_buffer_minutes': result.trim().isEmpty ? null : int.tryParse(result.trim()),
-    });
+    if (result == null || !mounted) return;
+    final typed = result.trim();
+    final minutes = int.tryParse(typed);
+    // Blank clears it. Something that is not a number is a slip, and must not.
+    if (typed.isNotEmpty && (minutes == null || minutes < 0)) {
+      showSnack(context, 'Not saved. That needs to be a whole number of minutes.', isError: true);
+      return;
+    }
+    await trySave(context, () => _data.updateSettings({'groom_time_buffer_minutes': minutes}));
     _load();
   }
 

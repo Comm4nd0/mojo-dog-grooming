@@ -69,7 +69,7 @@ class _ClientProfileScreenState extends State<ClientProfileScreen> {
   }
 
   Future<void> _toggle(String field, bool value) async {
-    await _data.updateClient(widget.clientId, {field: value});
+    await trySave(context, () => _data.updateClient(widget.clientId, {field: value}));
     _load();
   }
 

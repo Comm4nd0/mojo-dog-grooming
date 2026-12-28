@@ -13,6 +13,7 @@ import 'intake_review_screen.dart';
 import 'invoices_screen.dart';
 import 'logins_screen.dart';
 import 'medical_and_breeds_screen.dart';
+import 'repeat_bookings_screen.dart';
 import 'settings_screen.dart';
 import 'staff_shell.dart';
 import 'todos_screen.dart';
@@ -79,10 +80,17 @@ class _MoreScreenState extends State<MoreScreen> with WidgetsBindingObserver {
           ),
           _tile(
             context,
-            icon: Icons.event_repeat_outlined,
+            icon: Icons.notifications_active_outlined,
             title: 'Due a groom',
             subtitle: 'Who is overdue and not booked in',
             builder: (_) => const DueScreen(),
+          ),
+          _tile(
+            context,
+            icon: Icons.event_repeat_outlined,
+            title: 'Repeat bookings',
+            subtitle: 'Change how often, or stop one',
+            builder: (_) => const RepeatBookingsScreen(),
           ),
           _tile(
             context,

@@ -79,6 +79,7 @@ class _BreedDetailScreenState extends State<BreedDetailScreen> {
   };
 
   final _fields = <String, TextEditingController>{};
+  final _initial = <String, String>{};
   String _group = '';
   String _activity = '';
   String _size = '';
@@ -117,7 +118,19 @@ class _BreedDetailScreenState extends State<BreedDetailScreen> {
   }
 
   TextEditingController _field(String key, String initial) =>
-      _fields.putIfAbsent(key, () => TextEditingController(text: initial));
+      _fields.putIfAbsent(key, () {
+        _initial[key] = initial;
+        return TextEditingController(text: initial);
+      });
+
+  bool _isDirty(Breed? breed) =>
+      _editing &&
+      breed != null &&
+      (_group != breed.kennelClubGroup ||
+          _activity != breed.activityLevel ||
+          _size != breed.sizeBand ||
+          _coat != breed.coatType ||
+          _fields.entries.any((field) => field.value.text != _initial[field.key]));
 
   void _startEditing(Breed breed) {
     for (final controller in _fields.values) {
@@ -194,7 +207,7 @@ class _BreedDetailScreenState extends State<BreedDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final breed = _breed;
-    return Scaffold(
+    final page = Scaffold(
       appBar: AppBar(
         title: Text(breed?.name ?? 'Breed'),
         actions: [
@@ -221,6 +234,12 @@ class _BreedDetailScreenState extends State<BreedDetailScreen> {
               : _editing
                   ? _form(breed!)
                   : _record(breed!)),
+    );
+    // Built after the page, because building the form is what makes the boxes.
+    return UnsavedChangesGuard(
+      listenable: Listenable.merge(_fields.values),
+      isDirty: () => _isDirty(breed),
+      child: page,
     );
   }
 

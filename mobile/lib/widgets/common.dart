@@ -511,6 +511,74 @@ void showSnackWithUndo(
 String weekdayInitial(int weekday) =>
     const ['M', 'T', 'W', 'T', 'F', 'S', 'S'][weekday - 1];
 
+/// Runs a save that has no form of its own to stay on, and says so if it
+/// failed. True when it went through.
+///
+/// A switch or a one-box prompt that failed used to say nothing at all: the
+/// figure went back to what it was and looked as if it had never been typed.
+Future<bool> trySave(BuildContext context, Future<void> Function() save) async {
+  try {
+    await save();
+    return true;
+  } catch (error) {
+    if (context.mounted) showSnack(context, 'Not saved. $error', isError: true);
+    return false;
+  }
+}
+
+/// Asks before a form with something typed in it is thrown away.
+///
+/// [listenable] is the form's text controllers; anything else on the form
+/// changes through `setState`, which rebuilds this too. While nothing has
+/// changed the route can be left as usual, swipe-back included, so opening a
+/// record to look at it never costs a question.
+///
+/// Saving is not leaving: `Navigator.pop` goes straight through.
+class UnsavedChangesGuard extends StatelessWidget {
+  const UnsavedChangesGuard({
+    super.key,
+    required this.listenable,
+    required this.isDirty,
+    required this.child,
+  });
+
+  final Listenable listenable;
+  final bool Function() isDirty;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: listenable,
+        builder: (context, child) => PopScope<Object?>(
+          canPop: !isDirty(),
+          onPopInvokedWithResult: (didPop, result) async {
+            if (didPop) return;
+            final leave = await showDialog<bool>(
+              context: context,
+              builder: (context) => AlertDialog(
+                title: const Text('Leave without saving?'),
+                content: const Text('What you have changed here will be lost.'),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('KEEP EDITING'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    style: TextButton.styleFrom(foregroundColor: AppColors.error),
+                    child: const Text('LEAVE'),
+                  ),
+                ],
+              ),
+            );
+            if (leave == true && context.mounted) Navigator.of(context).pop(result);
+          },
+          child: child!,
+        ),
+        child: child,
+      );
+}
+
 void showSnack(BuildContext context, String message, {bool isError = false}) {
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()

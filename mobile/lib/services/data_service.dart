@@ -365,6 +365,8 @@ class DataService {
     required int intervalWeeks,
     required DateTime startDate,
     required String preferredTime,
+    int? durationMinutes,
+    List<int> serviceIds = const [],
     String notes = '',
   }) =>
       _api.post('/booking-series/', {
@@ -372,8 +374,22 @@ class DataService {
         'interval_weeks': intervalWeeks,
         'start_date': startDate.toIso8601String().split('T').first,
         'preferred_time': preferredTime,
+        'duration_minutes': ?durationMinutes,
+        if (serviceIds.isNotEmpty) 'services': serviceIds,
         'notes': notes,
       });
+
+  Future<List<RepeatBooking>> getRepeatBookings() async =>
+      (await _getAll('/booking-series/')).map(RepeatBooking.fromJson).toList();
+
+  Future<RepeatBooking> getRepeatBooking(int id) async =>
+      RepeatBooking.fromJson(await _get('/booking-series/$id/') as Map<String, dynamic>);
+
+  /// Changes the rule, and the server brings the diary into line with it.
+  /// [RepeatBooking.removed] and [RepeatBooking.made] say what that came to.
+  Future<RepeatBooking> updateRepeatBooking(int id, Map<String, dynamic> changes) async =>
+      RepeatBooking.fromJson(
+          await _api.patch('/booking-series/$id/', changes) as Map<String, dynamic>);
 
   // ── Groom sessions ─────────────────────────────────────────────────
 
@@ -389,6 +405,13 @@ class DataService {
           _pendingSession(Map<String, dynamic>.from(entry['body'] as Map), entry['dog_name'] as String),
     ];
   }
+
+  /// Grooms no invoice was prepared for: the card was never finished, or it
+  /// was finished with no time on it.
+  Future<List<GroomSession>> getUninvoicedGrooms() async =>
+      (await _api.getAll('/groom-sessions/', query: {'uninvoiced': '1'}))
+          .map(GroomSession.fromJson)
+          .toList();
 
   Future<GroomSession> createGroomSession({
     required int dogId,

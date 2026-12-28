@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../../constants/app_colors.dart';
@@ -127,17 +129,25 @@ class _DogFormScreenState extends State<DogFormScreen> {
     _defaultServices = {...?dog?.defaultServices};
     _isActive = dog?.isActive ?? true;
     _dateOfBirth = dog?.dateOfBirth;
+    _opened = jsonEncode(_body);
     _loadReferenceData();
   }
 
-  @override
-  void dispose() {
-    for (final controller in [
+  List<TextEditingController> get _controllers => [
       _name, _breedOther, _groomMinutes, _price, _scheduleWeeks,
       _temperamentNotes, _colour, _microchip, _allergies, _medications,
       _medicalIssues, _vaccinations, _medicalNotes, _vet, _lastVetVisit,
       _ownerGrooming, _groomExpectations, _generalNotes, ..._prefs.values,
-    ]) {
+    ];
+
+  /// The form as it opened, to tell looking from changing.
+  late final String _opened;
+
+  bool get _isDirty => _areaDrafts.isNotEmpty || jsonEncode(_body) != _opened;
+
+  @override
+  void dispose() {
+    for (final controller in _controllers) {
       controller.dispose();
     }
     super.dispose();
@@ -242,18 +252,12 @@ class _DogFormScreenState extends State<DogFormScreen> {
     return null;
   }
 
-  Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (_clientId == null) {
-      showSnack(context, 'Choose which client this dog belongs to.', isError: true);
-      return;
-    }
-    setState(() => _busy = true);
-
+  /// The dog as the form has it now, in the server's field names.
+  Map<String, dynamic> get _body {
     int? asInt(TextEditingController c) =>
         c.text.trim().isEmpty ? null : int.tryParse(c.text.trim());
 
-    final body = <String, dynamic>{
+    return {
       'client': _clientId,
       'name': _name.text.trim(),
       'breed': _breedId,
@@ -291,7 +295,17 @@ class _DogFormScreenState extends State<DogFormScreen> {
       'default_services': _defaultServices.toList(),
       for (final entry in _prefs.entries) entry.key: entry.value.text.trim(),
     };
+  }
 
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate()) return;
+    if (_clientId == null) {
+      showSnack(context, 'Choose which client this dog belongs to.', isError: true);
+      return;
+    }
+    setState(() => _busy = true);
+
+    final body = _body;
     try {
       final int dogId;
       if (_isEditing) {
@@ -344,7 +358,10 @@ class _DogFormScreenState extends State<DogFormScreen> {
     }
 
     final breed = _selectedBreed;
-    return Scaffold(
+    return UnsavedChangesGuard(
+      listenable: Listenable.merge(_controllers),
+      isDirty: () => _isDirty,
+      child: Scaffold(
       appBar: AppBar(
         title: Text(_isEditing ? 'Edit ${widget.dog!.name}' : 'Add dog'),
         // Jess: "can you add a save button to the top right of the screen
@@ -706,7 +723,7 @@ class _DogFormScreenState extends State<DogFormScreen> {
           ],
         ),
       )),
-    );
+    ));
   }
 
   Widget _handlingSection() {

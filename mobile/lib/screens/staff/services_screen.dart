@@ -175,12 +175,15 @@ class _ServicesScreenState extends State<ServicesScreen> {
       helperText: 'Leave blank if you have not decided yet',
       keyboardType: TextInputType.number,
     );
-    if (result == null) return;
+    if (result == null || !mounted) return;
     // Blank clears it back to "not set" rather than being ignored — she may
     // have entered a guess and want it gone again.
     final minutes = int.tryParse(result.trim());
-    if (result.trim().isNotEmpty && (minutes == null || minutes <= 0)) return;
-    await _data.updateSettings({'nail_visit_minutes': minutes});
+    if (result.trim().isNotEmpty && (minutes == null || minutes <= 0)) {
+      showSnack(context, 'Not saved. That needs to be a whole number of minutes.', isError: true);
+      return;
+    }
+    await trySave(context, () => _data.updateSettings({'nail_visit_minutes': minutes}));
     _load();
   }
 
@@ -193,10 +196,14 @@ class _ServicesScreenState extends State<ServicesScreen> {
       helperText: 'Leave blank if you have not decided yet',
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
     );
-    if (result == null) return;
+    if (result == null || !mounted) return;
     final price = double.tryParse(result.trim());
-    if (result.trim().isNotEmpty && (price == null || price < 0)) return;
-    await _data.updateSettings({'nail_visit_price': price?.toStringAsFixed(2)});
+    if (result.trim().isNotEmpty && (price == null || price < 0)) {
+      showSnack(context, 'Not saved. That needs to be a price, like 15 or 15.50.', isError: true);
+      return;
+    }
+    await trySave(
+        context, () => _data.updateSettings({'nail_visit_price': price?.toStringAsFixed(2)}));
     _load();
   }
 

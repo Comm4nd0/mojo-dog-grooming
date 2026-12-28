@@ -219,8 +219,8 @@ class _DogPhotosScreenState extends State<DogPhotosScreen> {
         ],
       ),
     );
-    if (confirmed != true) return;
-    await _data.deleteDogPhoto(photo.id);
+    if (confirmed != true || !mounted) return;
+    await trySave(context, () => _data.deleteDogPhoto(photo.id));
     _load();
   }
 }

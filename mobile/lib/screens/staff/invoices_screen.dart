@@ -5,6 +5,7 @@ import '../../models/models.dart';
 import '../../services/data_service.dart';
 import '../../services/service_locator.dart';
 import '../../widgets/common.dart';
+import 'visit_record_screen.dart';
 
 /// Basic invoicing. Hidden from clients until the setting is switched on.
 class InvoicesScreen extends StatefulWidget {
@@ -20,6 +21,7 @@ class InvoicesScreen extends StatefulWidget {
 class _InvoicesScreenState extends State<InvoicesScreen> {
   final _data = getIt<DataService>();
   List<Invoice> _invoices = const [];
+  List<GroomSession> _uninvoiced = const [];
   AppSettings? _settings;
   bool _loading = true;
   Object? _error;
@@ -35,9 +37,20 @@ class _InvoicesScreenState extends State<InvoicesScreen> {
     try {
       final invoices = await _data.getInvoices(clientId: widget.clientId);
       final settings = await _data.getSettings();
+      // Only on the whole list: the row is a dog, and the one client's page
+      // has their dogs on it already.
+      var uninvoiced = const <GroomSession>[];
+      if (widget.clientId == null) {
+        try {
+          uninvoiced = await _data.getUninvoicedGrooms();
+        } catch (_) {
+          // The invoices are what was asked for, and they are here.
+        }
+      }
       if (!mounted) return;
       setState(() {
         _invoices = invoices;
+        _uninvoiced = uninvoiced;
         _settings = settings;
         _loading = false;
         _error = null;
@@ -97,6 +110,17 @@ class _InvoicesScreenState extends State<InvoicesScreen> {
                         ],
                       ),
                     ),
+                    if (_uninvoiced.isNotEmpty)
+                      ListTile(
+                        leading: Icon(Icons.receipt_long_outlined, color: context.mojo.accent),
+                        title: Text(
+                          '${_uninvoiced.length} groom${_uninvoiced.length == 1 ? '' : 's'} '
+                          'with no invoice yet',
+                        ),
+                        subtitle: const Text('Finish the groom card and one is prepared'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: _showUninvoiced,
+                      ),
                     Expanded(
                       child: _invoices.isEmpty
                           ? EmptyState(
@@ -147,6 +171,50 @@ class _InvoicesScreenState extends State<InvoicesScreen> {
                   ],
                 )),
     );
+  }
+
+  Future<void> _showUninvoiced() async {
+    final groom = await showModalBottomSheet<GroomSession>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.7),
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              ListTile(
+                title: Text('No invoice yet', style: Theme.of(context).textTheme.titleMedium),
+              ),
+              const Divider(height: 1),
+              for (final groom in _uninvoiced)
+                ListTile(
+                  title: Text('${groom.dogName}, ${formatDate(groom.startedAt)}'),
+                  subtitle: Text(
+                    groom.invoiceState == 'READY'
+                        ? 'No time on the card'
+                        : 'Groom card not finished',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.pop(context, groom),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (groom == null || !mounted) return;
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => VisitRecordScreen(
+          dogId: groom.dogId,
+          dogName: groom.dogName,
+          session: groom,
+          visitType: groom.visitType,
+        ),
+      ),
+    );
+    if (saved == true && mounted) _load();
   }
 
   void _showActions(Invoice invoice) {
@@ -412,8 +480,14 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
   }
 
   /// Completed grooms for the chosen client, offered as one-tap invoice lines.
-  List<Appointment> get _billable =>
-      _recent.where((a) => a.clientId == _clientId).toList();
+  ///
+  /// Not one that is on this invoice already: a second tap on the same row
+  /// used to bill it twice.
+  List<Appointment> get _billable => _recent
+      .where((a) => a.clientId == _clientId && !_lines.any((line) => line.appointmentId == a.id))
+      .toList();
+
+  static bool _canAdd(Appointment a) => a.priceQuoted != null && a.invoiceNumber == null;
 
   Future<void> _save() async {
     if (_clientId == null || _lines.isEmpty) {
@@ -492,9 +566,14 @@ class _InvoiceFormScreenState extends State<InvoiceFormScreen> {
               ListTile(
                 dense: true,
                 title: Text('${appointment.dogName} — ${formatDate(appointment.startAt)}'),
-                trailing: Text(appointment.priceQuoted == null ? 'Price not set' : formatMoney(appointment.priceQuoted!)),
-                leading: Icon(Icons.add_circle_outline, color: context.mojo.accent),
-                onTap: appointment.priceQuoted == null ? null : () => setState(() {
+                trailing: Text(appointment.invoiceNumber != null
+                    ? 'On ${appointment.invoiceNumber}'
+                    : appointment.priceQuoted == null ? 'Price not set' : formatMoney(appointment.priceQuoted!)),
+                leading: Icon(
+                  _canAdd(appointment) ? Icons.add_circle_outline : Icons.remove_circle_outline,
+                  color: _canAdd(appointment) ? context.mojo.accent : context.mojo.muted,
+                ),
+                onTap: !_canAdd(appointment) ? null : () => setState(() {
                   _lines.add(InvoiceLine(
                     appointmentId: appointment.id,
                     description: '${appointment.dogName} groom, '

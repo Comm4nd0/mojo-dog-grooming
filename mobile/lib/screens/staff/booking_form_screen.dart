@@ -10,6 +10,7 @@ import '../../widgets/duration_picker.dart';
 import '../../widgets/searchable_picker.dart';
 import '../../widgets/service_picker.dart';
 import 'dog_profile_screen.dart';
+import 'repeat_bookings_screen.dart';
 
 /// Create or edit a booking.
 ///
@@ -406,6 +407,10 @@ class _BookingFormScreenState extends State<BookingFormScreen> {
           startDate: _date,
           preferredTime:
               '${_time.hour.toString().padLeft(2, '0')}:${_time.minute.toString().padLeft(2, '0')}',
+          // Only a length she set. Left alone, each booking is sized to the
+          // dog as it is by then, which is what the form was showing anyway.
+          durationMinutes: _durationTouched ? _durationMinutes : null,
+          serviceIds: _selectedServices.toList(),
           notes: _notes.text.trim(),
         );
       } else if (_isVisit) {
@@ -562,6 +567,14 @@ class _BookingFormScreenState extends State<BookingFormScreen> {
       return;
     }
     if (mounted) Navigator.of(context).pop(true);
+  }
+
+  Future<void> _openRepeat(int seriesId) async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => RepeatBookingFormScreen(seriesId: seriesId)),
+    );
+    // The booking this form is showing may be one of those just replaced.
+    if (changed == true && mounted) Navigator.of(context).pop(true);
   }
 
   @override
@@ -950,6 +963,18 @@ class _BookingFormScreenState extends State<BookingFormScreen> {
                 ],
               ),
           ],
+
+          if (widget.appointment?.seriesId case final seriesId?)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.event_repeat_outlined, color: context.mojo.accent),
+              title: const Text('This is a repeating booking'),
+              subtitle: const Text(
+                'Saving here changes this one only. Change or stop them all.',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _openRepeat(seriesId),
+            ),
 
           if (_isEditing) ...[
             const SectionHeader(title: 'Status'),

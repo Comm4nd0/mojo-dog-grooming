@@ -784,7 +784,7 @@ class _DogProfileScreenState extends State<DogProfileScreen> {
                   IconButton(
                     icon: const Icon(Icons.delete_outline, size: 20),
                     onPressed: () async {
-                      await _data.deleteProblemArea(area.id);
+                      await trySave(context, () => _data.deleteProblemArea(area.id));
                       _load();
                     },
                   ),

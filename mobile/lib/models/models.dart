@@ -353,6 +353,76 @@ class Breed {
 /// covers full grooms only, so everything else is blank until she fills it in.
 /// Never render a null as a price. A service with [takesDogDefaults] is priced
 /// off the dog instead, i.e. off the breed grid.
+/// A standing booking: the rule, not the bookings it has made.
+class RepeatBooking {
+  final int id;
+  final int dogId;
+  final String dogName;
+  final String clientName;
+  final int intervalWeeks;
+  final int hour;
+  final int minute;
+
+  /// Null means worked out from what is being done, not zero.
+  final int? durationMinutes;
+  final List<int> serviceIds;
+  final List<String> serviceNames;
+  final DateTime? endDate;
+  final DateTime? nextDate;
+  final bool active;
+  final String notes;
+
+  /// What the last edit did to the diary.
+  final int removed;
+  final int made;
+
+  const RepeatBooking({
+    required this.id,
+    required this.dogId,
+    required this.dogName,
+    required this.clientName,
+    required this.intervalWeeks,
+    required this.hour,
+    required this.minute,
+    required this.active,
+    this.durationMinutes,
+    this.serviceIds = const [],
+    this.serviceNames = const [],
+    this.endDate,
+    this.nextDate,
+    this.notes = '',
+    this.removed = 0,
+    this.made = 0,
+  });
+
+  factory RepeatBooking.fromJson(Map<String, dynamic> json) {
+    final time = (json['preferred_time']?.toString() ?? '').split(':');
+    return RepeatBooking(
+      id: json['id'] as int,
+      dogId: (json['dog'] as num?)?.toInt() ?? 0,
+      dogName: json['dog_name']?.toString() ?? '',
+      clientName: json['client_name']?.toString() ?? '',
+      intervalWeeks: (json['interval_weeks'] as num?)?.toInt() ?? 1,
+      hour: time.isNotEmpty ? int.tryParse(time[0]) ?? 9 : 9,
+      minute: time.length > 1 ? int.tryParse(time[1]) ?? 0 : 0,
+      durationMinutes: (json['duration_minutes'] as num?)?.toInt(),
+      serviceIds: [for (final id in (json['services'] as List?) ?? const []) (id as num).toInt()],
+      serviceNames: [
+        for (final row in (json['services_detail'] as List?) ?? const [])
+          (row as Map)['name']?.toString() ?? '',
+      ],
+      endDate: DateTime.tryParse(json['end_date']?.toString() ?? ''),
+      nextDate: DateTime.tryParse(json['next_date']?.toString() ?? ''),
+      active: json['active'] == true,
+      notes: json['notes']?.toString() ?? '',
+      removed: (json['removed'] as num?)?.toInt() ?? 0,
+      made: (json['made'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  String get everyLabel => intervalWeeks == 1 ? 'Every week' : 'Every $intervalWeeks weeks';
+}
+
 class ServiceItem {
   final int id;
   final String code;
@@ -1317,6 +1387,13 @@ class Appointment {
   /// an empty list means booked alone. Read [companionNames] to render.
   final List<String>? groupDogNames;
 
+  /// The repeating booking this came from, if any.
+  final int? seriesId;
+
+  /// The invoice it is already on. Staff-only, and null as well on anything
+  /// but a list from the server, so null is not proof that it is unbilled.
+  final String? invoiceNumber;
+
   const Appointment({
     required this.id,
     required this.dogId,
@@ -1337,6 +1414,8 @@ class Appointment {
     this.serviceIds = const [],
     this.groupId,
     this.groupDogNames,
+    this.seriesId,
+    this.invoiceNumber,
   });
 
   factory Appointment.fromJson(Map<String, dynamic> json) => Appointment(
@@ -1363,6 +1442,8 @@ class Appointment {
         groupDogNames: json['group_dog_names'] is List
             ? [for (final name in json['group_dog_names'] as List) name.toString()]
             : null,
+        seriesId: (json['series'] as num?)?.toInt(),
+        invoiceNumber: json['invoice_number']?.toString(),
       );
 
   String get timeRange => '${formatTime(startAt)} – ${formatTime(endAt)}';

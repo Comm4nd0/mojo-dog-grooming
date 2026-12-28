@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../../models/models.dart';
@@ -55,37 +57,46 @@ class _ClientFormScreenState extends State<ClientFormScreen> {
     _chatty = client?.chatty ?? false;
     _leafletReceived = client?.leafletReceived ?? false;
     _particularAboutStandard = client?.particularAboutStandard ?? false;
+    _opened = jsonEncode(_body);
   }
+
+  List<TextEditingController> get _controllers => [
+        _uid, _firstName, _lastName, _email, _phone, _address, _postcode,
+        _emergencyName, _emergencyPhone, _notes,
+      ];
+
+  /// The form as it opened, to tell looking from changing.
+  late final String _opened;
 
   @override
   void dispose() {
-    for (final controller in [
-      _uid, _firstName, _lastName, _email, _phone, _address, _postcode,
-      _emergencyName, _emergencyPhone, _notes,
-    ]) {
+    for (final controller in _controllers) {
       controller.dispose();
     }
     super.dispose();
   }
 
+  /// The client as the form has them now, in the server's field names.
+  Map<String, dynamic> get _body => {
+        'uid': _uid.text.trim(),
+        'first_name': _firstName.text.trim(),
+        'last_name': _lastName.text.trim(),
+        'email': _email.text.trim(),
+        'phone': _phone.text.trim(),
+        'address': _address.text.trim(),
+        'postcode': _postcode.text.trim(),
+        'emergency_contact_name': _emergencyName.text.trim(),
+        'emergency_contact_phone': _emergencyPhone.text.trim(),
+        'chatty': _chatty,
+        'particular_about_standard': _particularAboutStandard,
+        'leaflet_received': _leafletReceived,
+        'notes': _notes.text.trim(),
+      };
+
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _busy = true);
-    final body = {
-      'uid': _uid.text.trim(),
-      'first_name': _firstName.text.trim(),
-      'last_name': _lastName.text.trim(),
-      'email': _email.text.trim(),
-      'phone': _phone.text.trim(),
-      'address': _address.text.trim(),
-      'postcode': _postcode.text.trim(),
-      'emergency_contact_name': _emergencyName.text.trim(),
-      'emergency_contact_phone': _emergencyPhone.text.trim(),
-      'chatty': _chatty,
-      'particular_about_standard': _particularAboutStandard,
-      'leaflet_received': _leafletReceived,
-      'notes': _notes.text.trim(),
-    };
+    final body = _body;
     try {
       if (_isEditing) {
         await _data.updateClient(widget.client!.id, body);
@@ -108,7 +119,10 @@ class _ClientFormScreenState extends State<ClientFormScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return UnsavedChangesGuard(
+      listenable: Listenable.merge(_controllers),
+      isDirty: () => jsonEncode(_body) != _opened,
+      child: Scaffold(
       appBar: AppBar(
         title: Text(_isEditing ? 'Edit client' : 'Add client'),
         // Same as the dog form: a one-field edit should not cost a scroll
@@ -238,6 +252,6 @@ class _ClientFormScreenState extends State<ClientFormScreen> {
           ],
         ),
       )),
-    );
+    ));
   }
 }

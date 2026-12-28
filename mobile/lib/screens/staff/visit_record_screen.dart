@@ -235,6 +235,7 @@ class _VisitRecordScreenState extends State<VisitRecordScreen> {
         controller.addListener(_recordChanged);
       }
     }
+    _opened = jsonEncode(_record);
 
     _loadReferenceData();
   }
@@ -253,6 +254,9 @@ class _VisitRecordScreenState extends State<VisitRecordScreen> {
     super.setState(fn);
     _recordChanged();
   }
+
+  /// The card as it opened, to tell looking from changing.
+  late final String _opened;
 
   /// The record as last handed to the timer, so a rebuild that changed
   /// nothing on the card — the reference lists arriving, a busy flag — is
@@ -689,7 +693,11 @@ class _VisitRecordScreenState extends State<VisitRecordScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return UnsavedChangesGuard(
+      listenable: Listenable.merge(_controllers),
+      // A card on the clock is kept by the timer, so leaving it loses nothing.
+      isDirty: () => widget.liveGroom == null && jsonEncode(_record) != _opened,
+      child: Scaffold(
       appBar: AppBar(title: const Text('Visit record')),
       body: PageBody(child: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -1080,7 +1088,7 @@ class _VisitRecordScreenState extends State<VisitRecordScreen> {
                 ],
               ],
             )),
-    );
+    ));
   }
 }
 
