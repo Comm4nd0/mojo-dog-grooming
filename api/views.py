@@ -24,8 +24,8 @@ from django.contrib.auth.signals import user_logged_in, user_logged_out
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.http import FileResponse
-from django.db.models import Q, Value
-from django.db.models.functions import Replace, Upper
+from django.db.models import OuterRef, Q, Subquery, Value
+from django.db.models.functions import Coalesce, Replace, Upper
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 from django.utils.safestring import mark_safe
@@ -109,6 +109,7 @@ from .intake import apply_submission
 from .passwords import build_reset_link, send_reset_email
 from .scheduling import blocked_time_refusal, booking_warnings, dogs_due, next_available_slots
 from .search import match_people
+from .series import fill, next_booking_date, resync, shape_of, top_up
 from .serializers import (
     AccountSerializer,
     BlockedTimeSerializer,
@@ -1293,7 +1294,20 @@ class AppointmentViewSet(ClientScopedMixin, viewsets.ModelViewSet):
         status_filter = self.request.query_params.get('status')
         if status_filter:
             queryset = queryset.filter(status=status_filter)
+        if self.request.user.is_staff:
+            # The same two links `invoice_for_appointment` follows, as one
+            # subquery each rather than a query a row.
+            live = Invoice.objects.exclude(status=Invoice.Status.VOID).order_by('id')
+            queryset = queryset.annotate(on_invoice=Coalesce(
+                Subquery(live.filter(lines__appointment=OuterRef('pk')).values('number')[:1]),
+                Subquery(live.filter(source_appointment=OuterRef('pk')).values('number')[:1]),
+            ))
         return queryset
+
+    def list(self, request, *args, **kwargs):
+        if request.user.is_staff:
+            top_up()
+        return super().list(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -1535,53 +1549,33 @@ class BookingGroupViewSet(viewsets.GenericViewSet):
 
 
 class BookingSeriesViewSet(viewsets.ModelViewSet):
-    queryset = BookingSeries.objects.select_related('dog')
+    queryset = BookingSeries.objects.select_related('dog', 'dog__client').prefetch_related('services')
     serializer_class = BookingSeriesSerializer
     permission_classes = [IsAdminUser]
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        dog_id = self.request.query_params.get('dog')
+        return queryset.filter(dog_id=dog_id) if dog_id else queryset
+
+    @transaction.atomic
     def perform_create(self, serializer):
-        series = serializer.save(created_by=self.request.user)
-        self._materialise(series)
+        fill(serializer.save(created_by=self.request.user))
 
+    @transaction.atomic
     def perform_update(self, serializer):
-        series = serializer.save()
-        self._materialise(series)
-
-    @staticmethod
-    def _materialise(series):
-        """Create the appointments this series implies, skipping existing ones.
-
-        Only future dates are filled in — back-filling history would invent
-        grooms that never happened.
-        """
-        if not series.active:
-            return
-        today = timezone.localdate()
-        for date in series.occurrence_dates():
-            if date < today:
-                continue
-            exists = Appointment.objects.filter(series=series, start_at__date=date).exists()
-            if exists:
-                continue
-            start = timezone.make_aware(
-                timezone.datetime.combine(date, series.preferred_time),
-                timezone.get_current_timezone(),
-            )
-            # Through the resolver, not `effective_groom_minutes` directly.
-            # A standing nail-trim series would otherwise block out three
-            # hours a fortnight, forever, and nobody would notice until the
-            # diary was full.
-            usual = list(series.dog.default_services.all())
-            appointment = Appointment.objects.create(
-                dog=series.dog,
-                start_at=start,
-                booking_type=BookingType.SCHEDULED,
-                series=series,
-                created_by=series.created_by,
-            )
-            if usual:
-                appointment.services.set(usual)
-                appointment.apply_service_defaults(force_end=True, force_price=True)
+        series = serializer.instance
+        was_shape, was_active = shape_of(series), series.active
+        interval = serializer.validated_data.get('interval_weeks', series.interval_weeks)
+        # A new interval counts from the next booking, not from the first one
+        # ever made: from there, "every eight weeks instead" could land the
+        # next groom next Tuesday.
+        extra = {}
+        if interval != series.interval_weeks and 'start_date' not in serializer.validated_data:
+            upcoming = next_booking_date(series)
+            if upcoming:
+                extra['start_date'] = upcoming
+        resync(serializer.save(**extra), was_shape, was_active)
 
 
 # ── Groom timing ───────────────────────────────────────────────────────
@@ -1598,6 +1592,12 @@ class GroomSessionViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(dog_id=dog_id)
         if self.request.query_params.get('unassigned') == '1':
             queryset = queryset.filter(dog__isnull=True)
+        if self.request.query_params.get('uninvoiced') == '1':
+            # Saved without finishing the card, or finished with no time on it.
+            # Either way no invoice was prepared, and nothing used to say so.
+            queryset = queryset.filter(dog__isnull=False, invoice_state__in=(
+                GroomSession.InvoiceState.AWAITING_CARD, GroomSession.InvoiceState.READY,
+            ))
         visit_type = self.request.query_params.get('visit_type')
         return queryset.filter(visit_type=visit_type) if visit_type else queryset
 

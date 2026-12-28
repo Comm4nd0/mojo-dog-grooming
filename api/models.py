@@ -1482,8 +1482,18 @@ class BookingSeries(models.Model):
     start_date = models.DateField()
     end_date = models.DateField(null=True, blank=True, help_text='Blank = runs indefinitely.')
     preferred_time = models.TimeField()
+    duration_minutes = models.PositiveIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(5)],
+        help_text='Blank = worked out from what is being done.',
+    )
+    services = models.ManyToManyField(
+        'Service', blank=True, related_name='booking_series',
+        help_text="Blank = what the dog usually has.",
+    )
     active = models.BooleanField(default=True)
     notes = models.TextField(blank=True)
+    # How far ahead the diary has been filled. See api/series.py.
+    filled_until = models.DateField(null=True, blank=True, editable=False)
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='booking_series')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

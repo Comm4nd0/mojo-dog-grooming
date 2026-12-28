@@ -67,6 +67,8 @@ from .models import (
     TodoItem,
     UserProfile,
 )
+from .invoicing import invoice_for_appointment
+from .series import next_booking_date
 
 
 class StaffOnlyFieldsMixin:
@@ -1068,7 +1070,9 @@ class AppointmentSerializer(StaffOnlyFieldsMixin, serializers.ModelSerializer):
     # notes Jess keeps about their dog. The companions' names are gated too:
     # a household can in principle span two client records, and one owner's
     # dogs are not the other's to read.
-    staff_only_fields = ('dog_temperament', 'dog_temperament_display', 'group_dog_names')
+    staff_only_fields = (
+        'dog_temperament', 'dog_temperament_display', 'group_dog_names', 'invoice_number',
+    )
 
     dog_name = serializers.CharField(source='dog.name', read_only=True)
     dog_temperament = serializers.CharField(source='dog.temperament', read_only=True)
@@ -1086,6 +1090,9 @@ class AppointmentSerializer(StaffOnlyFieldsMixin, serializers.ModelSerializer):
     # The other dogs in the same visit, so the diary can draw one band with
     # every name on it and the edit form can say "and the other three".
     group_dog_names = serializers.SerializerMethodField()
+    # The bill this booking is already on, so the invoice form does not offer
+    # it again. Worked out by the viewset's queryset; null anywhere else.
+    invoice_number = serializers.SerializerMethodField()
 
     class Meta:
         model = Appointment
@@ -1094,7 +1101,7 @@ class AppointmentSerializer(StaffOnlyFieldsMixin, serializers.ModelSerializer):
             'client_id', 'client_name', 'client_phone',
             'start_at', 'end_at', 'duration_minutes', 'booking_type', 'service_type', 'status',
             'services', 'services_detail',
-            'price_quoted', 'notes', 'series', 'group', 'group_dog_names',
+            'price_quoted', 'notes', 'series', 'group', 'group_dog_names', 'invoice_number',
             'created_at', 'updated_at',
         ]
         # end_at is optional on input — the model fills it from the dog's groom
@@ -1103,6 +1110,9 @@ class AppointmentSerializer(StaffOnlyFieldsMixin, serializers.ModelSerializer):
 
     def get_dog_temperament_display(self, obj):
         return temperament_label(obj.dog.temperament) or 'Not assessed'
+
+    def get_invoice_number(self, obj):
+        return getattr(obj, 'on_invoice', None)
 
     def get_group_dog_names(self, obj):
         if obj.group_id is None:
@@ -1169,14 +1179,31 @@ class AppointmentSerializer(StaffOnlyFieldsMixin, serializers.ModelSerializer):
 
 class BookingSeriesSerializer(serializers.ModelSerializer):
     dog_name = serializers.CharField(source='dog.name', read_only=True)
+    client_name = serializers.CharField(source='dog.client.full_name', read_only=True)
+    services_detail = ServiceSerializer(source='services', many=True, read_only=True)
+    next_date = serializers.SerializerMethodField()
+    # What an edit just did to the diary, so the app can say so. Bookings
+    # somebody had already moved, noted or confirmed are not in either figure:
+    # they are left alone.
+    removed = serializers.IntegerField(read_only=True, default=0)
+    made = serializers.IntegerField(read_only=True, default=0)
 
     class Meta:
         model = BookingSeries
         fields = [
-            'id', 'dog', 'dog_name', 'interval_weeks', 'start_date', 'end_date',
-            'preferred_time', 'active', 'notes', 'created_at', 'updated_at',
+            'id', 'dog', 'dog_name', 'client_name', 'interval_weeks', 'start_date', 'end_date',
+            'preferred_time', 'duration_minutes', 'services', 'services_detail', 'active', 'notes',
+            'next_date', 'removed', 'made', 'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def get_next_date(self, obj):
+        return next_booking_date(obj)
+
+    def validate_dog(self, value):
+        if self.instance and value != self.instance.dog:
+            raise serializers.ValidationError('Stop this one and set up a new one for the other dog.')
+        return value
 
 
 class AppointmentCheckSerializer(serializers.Serializer):
@@ -1642,6 +1669,19 @@ class InvoiceSerializer(StaffOnlyFieldsMixin, serializers.ModelSerializer):
                 f'{Invoice.Status(value).label.lower()} from there.'
             )
         return value
+
+    def validate_lines(self, lines):
+        """One booking, one bill. The form lists completed grooms to add with a
+        tap, and never knew which of them had already been invoiced."""
+        for line in lines:
+            booking = line.get('appointment')
+            other = invoice_for_appointment(booking) if booking else None
+            if other is not None and other != self.instance:
+                raise serializers.ValidationError(
+                    f'{booking.dog.name}, {timezone.localtime(booking.start_at):%d %b %Y}, '
+                    f'is already on {other.number}.'
+                )
+        return lines
 
     def validate(self, attrs):
         if self.instance and self.instance.auto_generated:

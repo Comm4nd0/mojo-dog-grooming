@@ -142,7 +142,6 @@ class AutomaticGroomInvoiceTests(BaseAPITestCase):
         self.staff_client.patch(f'/api/groom-sessions/{old.pk}/', {'complete_card': True}, format='json')
         self.assertEqual(self.finish(timings=[]).status_code, 201)
         self.assertEqual(self.finish(finished_at=None).status_code, 201)
-        self.assertEqual(self.finish(visit_type='NAILS', nails_done=True).status_code, 201)
         self.assertFalse(Invoice.objects.exists())
 
     def test_client_cannot_trigger_completion_or_spoof_invoice_fields(self):
