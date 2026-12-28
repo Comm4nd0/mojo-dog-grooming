@@ -8,3 +8,8 @@ class ApiConfig(AppConfig):
     # index and every breadcrumb read "API" — the one place the whole thing
     # still announced itself as plumbing rather than as Jess's records.
     verbose_name = 'Grooming records'
+
+    def ready(self):
+        from . import signals
+
+        signals.connect()
