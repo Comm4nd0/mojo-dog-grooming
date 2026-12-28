@@ -1,4 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Every screen talks to the server. Flutter's template declares this in
+         the debug and profile manifests only, so a release build without this
+         line installs, opens, and cannot reach anything - and nothing run from
+         a laptop ever shows it. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Fingerprint / face unlock for the app itself (local_auth). USE_BIOMETRIC
          covers modern hardware; USE_FINGERPRINT is the pre-Android-9 fallback
          the plugin still asks for. Neither is a runtime permission — they are

@@ -113,6 +113,16 @@ jobs:
           fi
           echo "$SIGNER" | grep -q "CN=Mojo and Co" || { echo "::error::Unexpected signer"; exit 1; }
 
+      # Read from the finished bundle, not the source: the debug and profile
+      # manifests always carry this permission, so a release build without it
+      # passes every test and then cannot reach the server once installed.
+      - name: Check the app is allowed to use the network
+        run: |
+          AAB=build/app/outputs/bundle/release/app-release.aab
+          unzip -p "$AAB" base/manifest/AndroidManifest.xml | strings \
+            | grep "android.permission.INTERNET" \
+            || { echo "::error::The bundle does not ask for INTERNET, so it could not reach the server."; exit 1; }
+
       - name: Remove the key from the runner
         if: always()
         run: rm -f android/upload-keystore.p12 android/key.properties
