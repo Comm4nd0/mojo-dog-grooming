@@ -26,7 +26,11 @@ class GroomTimerSession {
 
   final int dogId;
   final String clientReference;
-  final DateTime startedAt;
+
+  /// When this groom began: the first phase started, not the first time the
+  /// timer was looked at. It is the date the visit is filed under, and what
+  /// finds the booking it belongs to.
+  DateTime startedAt;
   bool get isWalkIn => dogId < 0;
   String dogName;
   int? appointmentId;
@@ -70,6 +74,17 @@ class GroomTimerSession {
       .fold(0, (sum, phase) => sum + secondsFor(phase));
 
   int get totalMinutes => (totalSeconds / 60).round();
+
+  /// The groom is happening now, so date it now if it was not already dated
+  /// today. A session is made when the timer is opened, which can be weeks
+  /// before the dog is groomed.
+  void _beginNow() {
+    final now = DateTime.now();
+    if (!hasTime || !_isSameDay(startedAt, now)) startedAt = now;
+  }
+
+  static bool _isSameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
 
   bool wasEnteredManually(String phase) => manual.contains(phase);
 
@@ -276,6 +291,9 @@ class GroomTimerService extends ChangeNotifier {
     if (session == null) {
       session = GroomTimerSession(dogId: dogId, dogName: dogName);
       _sessions.add(session);
+    } else if (!session.hasTime && !session.hasDraft) {
+      // Opened before and never used, so nothing has begun yet.
+      session.startedAt = DateTime.now();
     }
     session.dogName = dogName;
     if (usualMinutes > 0) session.usualMinutes = usualMinutes;
@@ -300,6 +318,7 @@ class GroomTimerService extends ChangeNotifier {
       session.bank();
     } else {
       session.bank();
+      session._beginNow();
       session.runningPhase = phase;
       session.runningSince = DateTime.now();
       session.manual.remove(phase);
@@ -324,6 +343,9 @@ class GroomTimerService extends ChangeNotifier {
     final session = sessionFor(dogId);
     if (session == null) return;
     if (session.runningPhase == phase) session.bank();
+    // Typed in with nothing timed yet: this is the groom's first figure. On
+    // an existing one it is a correction, which moves no dates.
+    if (!session.hasTime && !session.hasDraft) session.startedAt = DateTime.now();
     session.elapsed[phase] = minutes * 60;
     if (minutes > 0) {
       session.manual.add(phase);
