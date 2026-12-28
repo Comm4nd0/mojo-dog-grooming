@@ -20,6 +20,7 @@ from uuid import UUID
 
 from django.conf import settings as django_settings
 from django.contrib.auth.models import User
+from django.contrib.auth.signals import user_logged_in, user_logged_out
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.http import FileResponse
@@ -28,11 +29,10 @@ from django.db.models.functions import Replace, Upper
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 from django.utils.safestring import mark_safe
-from djoser.views import TokenCreateView
+from djoser.views import TokenCreateView, TokenDestroyView
 from rest_framework import status, viewsets
-from rest_framework.authtoken.models import Token
 from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
-from rest_framework.exceptions import APIException, PermissionDenied
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, BasePermission, IsAdminUser, IsAuthenticated
 from rest_framework.renderers import TemplateHTMLRenderer
@@ -73,6 +73,7 @@ from .models import (
     Client,
     ClientChangeRequest,
     ClientClaimRequest,
+    DeviceToken,
     ClosureDay,
     Consent,
     Consent,
@@ -103,9 +104,11 @@ from .models import (
     TodoItem,
     UserProfile,
 )
+from .authentication import sign_out_everywhere
 from .intake import apply_submission
 from .passwords import build_reset_link, send_reset_email
 from .scheduling import blocked_time_refusal, booking_warnings, dogs_due, next_available_slots
+from .search import match_people
 from .serializers import (
     AccountSerializer,
     BlockedTimeSerializer,
@@ -201,6 +204,21 @@ class Conflict(APIException):
 
     status_code = status.HTTP_409_CONFLICT
     default_detail = 'That conflicts with the current state of the record.'
+
+
+def date_param(request, name):
+    """A date off the query string, or None. Says so when it is not a date,
+    where passing it straight to the filter was an error page."""
+    raw = request.query_params.get(name)
+    if not raw:
+        return None
+    try:
+        parsed = parse_date(raw)
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        raise ValidationError({name: 'That is not a date. Use YYYY-MM-DD.'})
+    return parsed
 
 
 class ClientScopedMixin:
@@ -375,8 +393,8 @@ class BlockedTimeViewSet(viewsets.ModelViewSet):
         # Overlap, not containment: a block running Friday 15:00 to Monday
         # 09:00 is on Saturday's diary even though it neither starts nor
         # ends there.
-        date_from = self.request.query_params.get('from')
-        date_to = self.request.query_params.get('to')
+        date_from = date_param(self.request, 'from')
+        date_to = date_param(self.request, 'to')
         if date_from:
             queryset = queryset.filter(end_at__date__gte=date_from)
         if date_to:
@@ -438,6 +456,23 @@ class ThrottledTokenCreateView(TokenCreateView):
 
     throttle_classes = [AnonRateThrottle, ScopedRateThrottle]
     throttle_scope = 'login'
+
+    def _action(self, serializer):
+        # Not djoser's login_user: it hands every device the same token.
+        user = serializer.user
+        token = DeviceToken.objects.create(user=user)
+        user_logged_in.send(sender=user.__class__, request=self.request, user=user)
+        return Response({'auth_token': token.key})
+
+
+class DeviceTokenDestroyView(TokenDestroyView):
+    """Sign out this device, and only this one."""
+
+    def post(self, request):
+        if hasattr(request.auth, 'delete'):
+            request.auth.delete()
+        user_logged_out.send(sender=request.user.__class__, request=request, user=request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class AccountViewSet(viewsets.ReadOnlyModelViewSet):
@@ -678,7 +713,7 @@ class PublicPasswordResetView(APIView):
             # A reset is often "someone else has my password". Dropping the API
             # tokens signs that someone out of every device they took it to,
             # which changing the password alone would not do.
-            Token.objects.filter(user=user).delete()
+            sign_out_everywhere(user)
 
         return Response({
             'detail': 'Your password is set. Sign in with it on the Mojo and Co app.',
@@ -756,12 +791,8 @@ class ClientViewSet(StaffWriteOnlyMixin, viewsets.ModelViewSet):
 
         search = self.request.query_params.get('search')
         if search:
-            queryset = queryset.filter(
-                Q(first_name__icontains=search)
-                | Q(last_name__icontains=search)
-                | Q(uid__icontains=search)
-                | Q(phone__icontains=search)
-                | Q(email__icontains=search)
+            queryset = match_people(
+                queryset, search, ('first_name', 'last_name', 'uid', 'email'), 'phone',
             )
         return queryset
 
@@ -875,6 +906,14 @@ class ClientClaimRequestViewSet(viewsets.ModelViewSet):
                 {'detail': 'That client record is already linked to another login.'},
                 status=status.HTTP_409_CONFLICT,
             )
+        # One login, one record: the constraint would refuse this with an error
+        # page, so say which record the login already has.
+        other = Client.objects.filter(user=claim.user).exclude(pk=client.pk).first()
+        if other is not None:
+            return Response(
+                {'detail': f'That login is already linked to {other.full_name}.'},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         with transaction.atomic():
             client.user = claim.user
@@ -953,6 +992,13 @@ class ClientClaimRequestViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], permission_classes=[IsAdminUser])
     def reject(self, request, pk=None):
         claim = self.get_object()
+        if claim.status == ReviewStatus.APPROVED:
+            # Turning it down now would leave the login linked while saying it
+            # was refused.
+            return Response(
+                {'detail': 'This claim has already been approved.'},
+                status=status.HTTP_409_CONFLICT,
+            )
         claim.status = ReviewStatus.REJECTED
         claim.reviewed_by = request.user
         claim.reviewed_at = timezone.now()
@@ -979,12 +1025,10 @@ class DogViewSet(StaffWriteOnlyMixin, ClientScopedMixin, viewsets.ModelViewSet):
         # The Doguments search: dog name, client name, or phone number.
         search = self.request.query_params.get('search')
         if search:
-            queryset = queryset.filter(
-                Q(name__icontains=search)
-                | Q(client__first_name__icontains=search)
-                | Q(client__last_name__icontains=search)
-                | Q(client__phone__icontains=search)
-                | Q(client__uid__icontains=search)
+            queryset = match_people(
+                queryset, search,
+                ('name', 'client__first_name', 'client__last_name', 'client__uid'),
+                'client__phone',
             )
 
         client_id = self.request.query_params.get('client')
@@ -1231,8 +1275,8 @@ class AppointmentViewSet(ClientScopedMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         queryset = self.scope_to_client(super().get_queryset())
 
-        date_from = self.request.query_params.get('from')
-        date_to = self.request.query_params.get('to')
+        date_from = date_param(self.request, 'from')
+        date_to = date_param(self.request, 'to')
         if date_from:
             queryset = queryset.filter(start_at__date__gte=date_from)
         if date_to:

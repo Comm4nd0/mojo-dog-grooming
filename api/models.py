@@ -475,6 +475,27 @@ class ClientChangeRequest(models.Model):
         return applied
 
 
+# ── Sign-in ────────────────────────────────────────────────────────────
+
+def generate_device_key():
+    return secrets.token_hex(20)
+
+
+class DeviceToken(models.Model):
+    """One signed-in device. See :mod:`api.authentication` for why not DRF's."""
+
+    key = models.CharField(max_length=40, unique=True, default=generate_device_key, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='device_tokens')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        # Never the key: this is what a log line or an admin page would print.
+        return f'{self.user} signed in {self.created_at:%d %b %Y}'
+
+
 # ── Passwords ──────────────────────────────────────────────────────────
 
 def generate_reset_token():

@@ -105,6 +105,25 @@ class StaffOnlyFieldsMixin:
 
 # ── Auth / profile ─────────────────────────────────────────────────────
 
+def email_nobody_else_uses(value, user):
+    """Refuse an address another login already has.
+
+    Registration always did, and changing your address did not — but signing in
+    by email refuses an address two accounts share, so taking somebody else's
+    locked them out of signing in with it.
+    """
+    email = (value or '').strip()
+    unchanged = user is not None and email.lower() == (user.email or '').lower()
+    if not email or unchanged:
+        return email
+    others = User.objects.filter(email__iexact=email)
+    if user is not None:
+        others = others.exclude(pk=user.pk)
+    if others.exists():
+        raise serializers.ValidationError('Another login already uses that email address.')
+    return email
+
+
 class DjoserUserSerializer(serializers.ModelSerializer):
     """What ``/api/auth/users/me/`` returns — drives role routing in the app."""
 
@@ -130,6 +149,10 @@ class DjoserUserSerializer(serializers.ModelSerializer):
 
     def get_has_client_record(self, obj):
         return getattr(obj, 'client', None) is not None
+
+
+    def validate_email(self, value):
+        return email_nobody_else_uses(value, self.instance)
 
 
 USERNAME_PATTERN = re.compile(r'^[\w.@+-]+$')
@@ -228,6 +251,9 @@ class UserProfileSerializer(serializers.ModelSerializer):
             'can_manage_clients', 'can_manage_bookings', 'can_manage_invoices',
             'can_manage_equipment', 'can_manage_settings',
         ]
+
+    def validate_email(self, value):
+        return email_nobody_else_uses(value, self.instance.user if self.instance else None)
 
     def update(self, instance, validated_data):
         user_data = validated_data.pop('user', {})
@@ -677,6 +703,14 @@ class ClientChangeRequestSerializer(serializers.ModelSerializer):
             text = '' if raw is None else str(raw).strip()
             if field in ('first_name', 'last_name') and not text:
                 raise serializers.ValidationError('A name cannot be blank.')
+            # Approval writes these straight onto the record, so anything too
+            # long for its column has to be refused here, while the person who
+            # typed it is still looking at it.
+            longest = Client._meta.get_field(field).max_length
+            if longest and len(text) > longest:
+                raise serializers.ValidationError(
+                    f'That {field.replace("_", " ")} is too long — keep it under {longest} characters.'
+                )
             cleaned[field] = text
         return cleaned
 
@@ -1446,8 +1480,13 @@ class GroomSessionSerializer(serializers.ModelSerializer):
         # is never marked off is a dog that turns up on the overdue list the
         # same evening.
         session.link_to_appointment()
-        if apply and not session.apply_to_dog():
-            raise serializers.ValidationError({'apply_to_dog': 'Only a timed full groom assigned to a dog can set its default.'})
+        # A part-groom or a nails visit cannot set the dog's usual time, and
+        # `apply_to_dog` leaves it alone. It must not refuse the visit as well:
+        # "Save & set as default" on a Tidy Up lost the whole groom.
+        # `applied_to_dog_at` tells the app which happened. With no dog at all
+        # there is nothing the request could have meant.
+        if apply and not session.apply_to_dog() and session.dog_id is None:
+            raise serializers.ValidationError({'apply_to_dog': 'Assign this walk-in to a dog first.'})
         return prepare_groom_invoice(session, complete_card=complete_card)
 
     @transaction.atomic
