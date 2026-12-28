@@ -101,7 +101,10 @@ class OfflineStatus extends StatelessWidget {
                                 ElevatedButton(
                                   onPressed: () {
                                     Navigator.pop(context);
-                                    data.syncOffline(refreshSnapshot: true);
+                                    data.syncOffline(
+                                      refreshSnapshot: true,
+                                      retryRejected: true,
+                                    );
                                   },
                                   child: const Text('RETRY UPLOADS'),
                                 ),

@@ -236,7 +236,12 @@ class _GroomTimerScreenState extends State<GroomTimerScreen> {
       reportSavedVisit(
         context,
         session,
-        saved: applyToDog
+        saved: applyToDog && !session.pendingSync && session.appliedToDogAt == null
+            // Saved, but the server left the usual time alone: this was only
+            // part of a groom, and part of one is not how long to book.
+            ? "Saved. ${widget.dogName}'s usual groom time has not changed, "
+                'because this was not a full groom.'
+            : applyToDog
             // The server's own figure for what it wrote, not the stopwatch —
             // they differ by the booking buffer, and saying the wrong one is
             // how the number on the dog becomes a surprise.

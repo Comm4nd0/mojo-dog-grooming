@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -24,12 +25,17 @@ class SavedAccount {
   /// stays open.
   final bool biometricsEnabled;
 
+  /// The client record behind the login, so a client opening the app with no
+  /// signal still lands on their own pages.
+  final int? clientId;
+
   const SavedAccount({
     required this.username,
     this.userId = 0,
     required this.token,
     required this.isStaff,
     this.biometricsEnabled = false,
+    this.clientId,
   });
 
   factory SavedAccount.fromJson(Map<String, dynamic> json) => SavedAccount(
@@ -38,6 +44,7 @@ class SavedAccount {
         token: json['token']?.toString() ?? '',
         isStaff: json['is_staff'] == true,
         biometricsEnabled: json['biometrics'] == true,
+        clientId: (json['client_id'] as num?)?.toInt(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -46,6 +53,7 @@ class SavedAccount {
         'token': token,
         'is_staff': isStaff,
         'biometrics': biometricsEnabled,
+        'client_id': clientId,
       };
 
   SavedAccount copyWith({bool? biometricsEnabled}) => SavedAccount(
@@ -54,6 +62,7 @@ class SavedAccount {
         token: token,
         isStaff: isStaff,
         biometricsEnabled: biometricsEnabled ?? this.biometricsEnabled,
+        clientId: clientId,
       );
 }
 
@@ -62,8 +71,14 @@ class SavedAccount {
 /// Tokens live in secure storage (Keychain / EncryptedSharedPreferences),
 /// never in plain preferences — each one grants full access to its account.
 class AuthService extends ChangeNotifier {
-  AuthService(this._api, {FlutterSecureStorage? storage, BiometricAuthenticator? biometrics, this.onAccountChanged})
-      : _storage = storage ?? const FlutterSecureStorage(),
+  AuthService(
+    this._api, {
+    FlutterSecureStorage? storage,
+    BiometricAuthenticator? biometrics,
+    this.onAccountChanged,
+    DateTime Function()? now,
+  })  : _now = now ?? DateTime.now,
+        _storage = storage ?? const FlutterSecureStorage(),
         _biometrics = biometrics ?? LocalAuthBiometricAuthenticator();
 
   /// Pre-multi-account storage slot: a single bare token. Read once on the
@@ -79,6 +94,9 @@ class AuthService extends ChangeNotifier {
   CurrentUser? _user;
   bool _restoring = true;
   bool _locked = false;
+  bool _coversSession = false;
+  DateTime? _leftAt;
+  final DateTime Function() _now;
   List<SavedAccount> _accounts = const [];
   String? _activeUsername;
 
@@ -96,6 +114,39 @@ class AuthService extends ChangeNotifier {
   /// them back to the login form would ask for a password they enabled
   /// biometrics precisely to stop typing.
   bool get isLocked => _locked;
+
+  /// Locked again after being used, rather than locked since it was opened.
+  ///
+  /// The app root draws this lock *over* whatever was on screen instead of
+  /// replacing it: there may be a half-written groom card underneath, and a
+  /// fingerprint is not a reason to lose it.
+  bool get lockCoversSession => _locked && _coversSession;
+
+  /// How long the app can be out of sight before it asks again.
+  ///
+  /// Long enough for the camera, a phone call or a look at a message in the
+  /// middle of a groom. The lock is for a phone that has been put down.
+  static const relockAfter = Duration(minutes: 5);
+
+  /// The app has gone out of sight.
+  void appHidden() => _leftAt ??= _now();
+
+  /// It is back. Without this the lock only ever appeared on a fresh start,
+  /// and phones keep an app going for days.
+  void appResumed() {
+    final left = _leftAt;
+    _leftAt = null;
+    // Opened with no signal, so running on what this phone remembered: worth
+    // asking again now, or the logins page stays hidden until a restart.
+    if (!_locked && (_user?.isFromThisDevice ?? false)) {
+      unawaited(refreshUser().catchError((Object _) {}));
+    }
+    if (left == null || _locked || _user == null || !biometricsEnabledHere) return;
+    if (_now().difference(left) < relockAfter) return;
+    _locked = true;
+    _coversSession = true;
+    notifyListeners();
+  }
 
   /// Accounts remembered on this device, current one included.
   ///
@@ -118,6 +169,7 @@ class AuthService extends ChangeNotifier {
       // biometric check must not have its records fetched — never mind shown —
       // on the strength of holding the phone.
       _locked = active.biometricsEnabled;
+      _coversSession = false;
       _api.setToken(active.token);
       if (_locked) {
         _user = await _restoreLockedUser(active);
@@ -127,19 +179,29 @@ class AuthService extends ChangeNotifier {
       await _rememberActive(active.token);
     } on ApiException catch (error) {
       // A rejected token is stale — clear it rather than looping on 401s.
-      if (error.isUnauthorised) await _clearActive();
+      // Anything else is the server having a bad moment, and says nothing
+      // about who this is: treating it as signed out put the login form up
+      // every time a deploy was half way through.
+      if (error.isUnauthorised) {
+        await _clearActive();
+      } else {
+        await _restoreFromDevice();
+      }
     } on NoConnectionException {
       // A previously authenticated staff identity can read its own saved
       // book offline. A token rejection above never takes this route.
-      final active = _activeAccount;
-      if (active != null && active.username.isNotEmpty) {
-        _user = await _restoreLockedUser(active);
-        await onAccountChanged?.call('${active.userId}:${active.username}', active.isStaff);
-      }
+      await _restoreFromDevice();
     } finally {
       _restoring = false;
       notifyListeners();
     }
+  }
+
+  Future<void> _restoreFromDevice() async {
+    final active = _activeAccount;
+    if (active == null || active.username.isEmpty) return;
+    _user = await _restoreLockedUser(active);
+    await onAccountChanged?.call('${active.userId}:${active.username}', active.isStaff);
   }
 
   /// Enough of an identity to draw the lock screen, without calling the API.
@@ -151,6 +213,8 @@ class AuthService extends ChangeNotifier {
         username: account.username,
         email: '',
         isStaff: account.isStaff,
+        clientId: account.clientId,
+        isFromThisDevice: true,
       );
 
   /// Clear a biometric lock. Returns false if the check was cancelled or failed.
@@ -174,13 +238,20 @@ class AuthService extends ChangeNotifier {
         notifyListeners();
         return false;
       }
-      rethrow;
+      await _unlockWithoutServer();
     } on NoConnectionException {
-      _user = await _restoreLockedUser(account);
-      await onAccountChanged?.call('${account.userId}:${account.username}', account.isStaff);
+      await _unlockWithoutServer();
     }
+    _coversSession = false;
     notifyListeners();
     return true;
+  }
+
+  /// The check passed and the server could not be asked. A session that was
+  /// already open keeps the identity it had, which is the fuller of the two.
+  Future<void> _unlockWithoutServer() async {
+    if (_coversSession) return;
+    await _restoreFromDevice();
   }
 
   /// Turn the fingerprint or face check on or off for the current account.
@@ -225,6 +296,7 @@ class AuthService extends ChangeNotifier {
       throw const ApiException(500, 'The server did not return a sign-in token.');
     }
     _locked = false;
+    _coversSession = false;
     _api.setToken(token);
     _user = await _fetchMe();
     await _rememberActive(token);
@@ -324,8 +396,11 @@ class AuthService extends ChangeNotifier {
 
   /// Re-read the current user, e.g. after a profile claim is approved.
   Future<void> refreshUser() async {
-    if (_api.token == null) return;
-    _user = await _fetchMe();
+    final token = _api.token;
+    if (token == null) return;
+    final fresh = await _fetchMe();
+    if (token != _api.token) return; // Swapped account while this was out.
+    _user = fresh;
     notifyListeners();
   }
 
@@ -385,6 +460,7 @@ class AuthService extends ChangeNotifier {
         token: token,
         isStaff: user.isStaff,
         biometricsEnabled: wasEnabled,
+        clientId: user.clientId,
       ),
     ];
     _activeUsername = user.username;
@@ -404,6 +480,7 @@ class AuthService extends ChangeNotifier {
     }
     _activeUsername = null;
     _locked = false;
+    _coversSession = false;
     _api.setToken(null);
     _user = null;
     await onAccountChanged?.call(null, false);

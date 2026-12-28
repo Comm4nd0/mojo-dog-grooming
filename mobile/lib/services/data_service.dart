@@ -451,13 +451,14 @@ class DataService {
     }
   }
 
-  GroomSession _pendingSession(Map<String, dynamic> body, String name, {String? error}) {
+  GroomSession _pendingSession(Map<String, dynamic> body, String name, {String? error, String? trouble}) {
     final timings = (body['timings'] as List? ?? []);
     final seconds = timings.fold<int>(0, (sum, t) => sum + ((t['duration_seconds'] as num?)?.toInt() ?? 0));
     return GroomSession.fromJson({
       ...body, 'id': -1, 'dog_name': name, 'pending_sync': true,
       'invoice_state': body['complete_card'] == true ? 'READY' : 'AWAITING_CARD',
       'pending_error': error,
+      'pending_trouble': trouble,
       'total_minutes': body['recorded_minutes'] ?? (seconds / 60).round(),
     });
   }
@@ -465,8 +466,14 @@ class DataService {
   List<GroomSession> get pendingGrooms => [
     for (final entry in offline?.pending ?? <Map<String, dynamic>>[])
       _pendingSession(Map<String, dynamic>.from(entry['body'] as Map),
-        entry['dog_name'] as String, error: entry['error']?.toString()),
+        entry['dog_name'] as String,
+        error: entry['error']?.toString(), trouble: entry['trouble']?.toString()),
   ];
+
+  Future<void> discardPendingGroom(String reference) async {
+    if (offline == null) throw StateError('No saved upload found.');
+    await offline!.discard(reference);
+  }
 
   Future<void> revisePendingGroom(String reference, Map<String, dynamic> changes, {String? dogName}) async {
     if (offline == null) throw StateError('No saved upload found.');
@@ -1045,11 +1052,14 @@ class DataService {
 
   /// Called on opening/resuming the staff app and periodically while open.
   /// A reference stays on disk until its server response is acknowledged.
-  Future<void> syncOffline({bool refreshSnapshot = false}) async {
+  ///
+  /// [retryRejected] is somebody pressing the button: only then is a groom the
+  /// server has already refused worth sending again unchanged.
+  Future<void> syncOffline({bool refreshSnapshot = false, bool retryRejected = false}) async {
     final store = offline;
     if (store == null || !store.enabled || store.syncing) return;
     final epoch = store.generation;
-    final hadPending = store.pendingCount > 0;
+    final wasOffline = store.isOffline;
     store.status(busy: true);
     try {
       // Revalidate the remembered role before sending any saved staff data.
@@ -1059,33 +1069,62 @@ class DataService {
         await store.activate(null);
         return;
       }
+      // The server has just answered, so the app is not offline whatever
+      // happens to the uploads below. Waiting for all of them to succeed first
+      // left it reading its saved copy for as long as one groom kept failing.
+      store.status(offline: false, busy: true);
+      var uploaded = 0;
+      var missed = 0;
       for (final entry in store.pending) {
         if (epoch != store.generation) return;
+        // Refused once is refused until somebody changes it. Asking again
+        // every thirty seconds told nobody anything.
+        if (entry['error'] != null && !retryRejected) continue;
         final body = Map<String, dynamic>.from(entry['body'] as Map);
+        final reference = body['client_reference'] as String;
         try {
           await _api.post('/groom-sessions/', body);
         } on ApiException catch (error) {
           if (epoch != store.generation) return;
-          if (error.statusCode == 400) {
-            await store.reject(body['client_reference'] as String, error.message);
-            continue;
+          if (error.isUnauthorised || error.isForbidden || error.statusCode == 429) rethrow;
+          // One groom's trouble is its own: the ones behind it still go.
+          if (error.statusCode >= 500) {
+            await store.trouble(reference, error.message);
+          } else {
+            await store.reject(reference, error.message);
           }
-          rethrow;
+          continue;
+        } on NoConnectionException {
+          if (epoch != store.generation) return;
+          // One that times out is not proof the connection has gone. Two in a
+          // row is, and each costs a full timeout to find out.
+          if (++missed >= 2) rethrow;
+          continue;
         }
+        missed = 0;
+        uploaded++;
         if (epoch != store.generation) return;
         await store.remove(body['client_reference'] as String);
         if (epoch != store.generation) return;
       }
       // This both probes the connection and refreshes the offline book after
       // uploads. One response is complete, including dogs past the first page.
-      if (refreshSnapshot || hadPending || store.isOffline || store.savedAt == null) {
-        final snapshot = await _api.get('/dogs/offline/') as Map<String, dynamic>;
-        if (epoch != store.generation) return;
-        await store.saveSnapshot(snapshot);
+      String? copyError;
+      if (refreshSnapshot || uploaded > 0 || wasOffline || store.savedAt == null) {
+        try {
+          final snapshot = await _api.get('/dogs/offline/') as Map<String, dynamic>;
+          if (epoch != store.generation) return;
+          await store.saveSnapshot(snapshot);
+        } on NoConnectionException {
+          // The whole book in one response is the slowest call there is. It
+          // running out of time says nothing about the rest of the app.
+          copyError = 'Could not refresh the offline copy.';
+        }
         if (epoch != store.generation) return;
       }
       store.status(offline: false, busy: false,
-        error: store.pendingCount > 0 ? 'Review the saved grooms in Doguments.' : null);
+        error: store.pending.any((entry) => entry['error'] != null)
+            ? 'Review the saved grooms in Doguments.' : copyError);
     } on ApiException catch (error) {
       if (epoch != store.generation) return;
       if (error.isUnauthorised || error.isForbidden) {

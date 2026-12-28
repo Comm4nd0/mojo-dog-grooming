@@ -67,6 +67,11 @@ class CurrentUser {
   final bool isSuperuser;
   final int? clientId;
 
+  /// Rebuilt from what this phone remembered, because the server could not be
+  /// asked. [clientId] is null here when it was never written down, which is
+  /// not the same as there being no record.
+  final bool isFromThisDevice;
+
   const CurrentUser({
     required this.id,
     required this.username,
@@ -76,6 +81,7 @@ class CurrentUser {
     this.lastName = '',
     this.isSuperuser = false,
     this.clientId,
+    this.isFromThisDevice = false,
   });
 
   factory CurrentUser.fromJson(Map<String, dynamic> json) => CurrentUser(
@@ -102,7 +108,10 @@ class CurrentUser {
 
   /// A client login with no linked record can't see anything yet — the app
   /// routes these to the "claim your profile" flow.
-  bool get needsToClaimProfile => !isStaff && clientId == null;
+  ///
+  /// Only when the server said so. Opening the app with no signal is not a
+  /// reason to ask somebody who has been a client for years to prove it.
+  bool get needsToClaimProfile => !isStaff && clientId == null && !isFromThisDevice;
 }
 
 /// A reference entry: what an ailment means, and what it means for a groom.
@@ -796,14 +805,29 @@ class DogSummary {
         'every ${scheduleWeeks}w',
       ].join(' · ');
 
-  bool matchesSearch(String query) {
-    final q = query.trim().toLowerCase();
-    if (q.isEmpty) return true;
-    return name.toLowerCase().contains(q) ||
-        clientFullName.toLowerCase().contains(q) ||
-        (clientUid?.toLowerCase().contains(q) ?? false) ||
-        clientPhone.replaceAll(' ', '').contains(q.replaceAll(' ', ''));
+  bool matchesSearch(String query) =>
+      matchesPerson(query, [name, clientFullName, clientUid], phone: clientPhone);
+}
+
+/// Whether what somebody typed finds this row. The server's rule, in
+/// `api/search.py`: every word has to be somewhere, so "Alice Smith" and
+/// "Bunny Smith" both work, and a phone number matches however it was spaced.
+/// The two have to agree, or the app hides rows the server just found.
+bool matchesPerson(String query, List<String?> fields, {String? phone}) {
+  final text = query.trim().toLowerCase();
+  if (text.isEmpty) return true;
+  final digits = _phoneDigits(text);
+  if (digits.length >= 3 && RegExp(r'^[\d\s()+\-.]+$').hasMatch(text)) {
+    if ((phone ?? '').replaceAll(RegExp(r'\D'), '').contains(digits)) return true;
   }
+  final haystack = [...fields, phone].map((f) => (f ?? '').toLowerCase()).toList();
+  return text.split(RegExp(r'\s+')).every((word) => haystack.any((f) => f.contains(word)));
+}
+
+/// "+44 7700 900001" and "07700 900001" share their last ten digits.
+String _phoneDigits(String text) {
+  final digits = text.replaceAll(RegExp(r'\D'), '');
+  return digits.length >= 10 ? digits.substring(digits.length - 10) : digits;
 }
 
 /// A client asking to cancel or move one of their own bookings.
@@ -1549,6 +1573,7 @@ class GroomSession {
   final int id;
   final bool pendingSync;
   final String? pendingError;
+  final String? pendingTrouble;
   final String? clientReference;
   bool get isWalkIn => dogId <= 0;
   final int dogId;
@@ -1683,6 +1708,7 @@ class GroomSession {
     required this.id,
     this.pendingSync = false,
     this.pendingError,
+    this.pendingTrouble,
     this.clientReference,
     required this.dogId,
     required this.dogName,
@@ -1739,6 +1765,7 @@ class GroomSession {
         id: json['id'] as int,
         pendingSync: json['pending_sync'] == true,
         pendingError: json['pending_error']?.toString(),
+        pendingTrouble: json['pending_trouble']?.toString(),
         clientReference: json['client_reference']?.toString(),
         dogId: (json['dog'] as num?)?.toInt() ?? 0,
         dogName: json['dog_name']?.toString() ?? '',

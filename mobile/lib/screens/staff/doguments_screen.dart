@@ -427,15 +427,10 @@ class _ClientListScreenState extends State<_ClientListScreen> {
   }
 
   List<ClientRecord> get _visible {
-    final q = _query.trim().toLowerCase();
-    if (q.isEmpty) return _clients;
-    final digits = q.replaceAll(' ', '');
-    return _clients.where((client) {
-      return client.fullName.toLowerCase().contains(q) ||
-          (client.uid?.toLowerCase().contains(q) ?? false) ||
-          client.email.toLowerCase().contains(q) ||
-          client.phone.replaceAll(' ', '').contains(digits);
-    }).toList();
+    return _clients
+        .where((client) => matchesPerson(
+              _query, [client.fullName, client.uid, client.email], phone: client.phone))
+        .toList();
   }
 
   @override

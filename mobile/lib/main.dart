@@ -31,24 +31,49 @@ class MojoApp extends StatefulWidget {
   State<MojoApp> createState() => _MojoAppState();
 }
 
-class _MojoAppState extends State<MojoApp> {
+class _MojoAppState extends State<MojoApp> with WidgetsBindingObserver {
   final AuthService _auth = getIt<AuthService>();
+  final _navigator = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _auth.addListener(_onAuthChanged);
     _auth.restore();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _auth.removeListener(_onAuthChanged);
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Not `inactive`: that is the fingerprint sheet itself, or the control
+    // centre pulled down over an app nobody has left.
+    if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+      _auth.appHidden();
+    } else if (state == AppLifecycleState.resumed) {
+      _auth.appResumed();
+    }
+  }
+
+  /// The back button must not work the screens underneath the lock.
+  @override
+  Future<bool> didPopRoute() async => _auth.lockCoversSession;
+
   void _onAuthChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (_auth.lockCoversSession) FocusManager.instance.primaryFocus?.unfocus();
+    // Signing out from the lock screen leaves whatever was open underneath
+    // still on the stack, over the login form that has just replaced the home.
+    if (!_auth.isRestoring && !_auth.isSignedIn) {
+      _navigator.currentState?.popUntil((route) => route.isFirst);
+    }
+    setState(() {});
   }
 
   @override
@@ -60,7 +85,21 @@ class _MojoAppState extends State<MojoApp> {
       darkTheme: AppColors.darkTheme(),
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       supportedLocales: kSupportedLocales,
+      navigatorKey: _navigator,
       home: _home(),
+      builder: (context, child) => Stack(
+        fit: StackFit.expand,
+        children: [
+          ExcludeSemantics(
+            excluding: _auth.lockCoversSession,
+            child: ExcludeFocus(
+              excluding: _auth.lockCoversSession,
+              child: child ?? const SizedBox.shrink(),
+            ),
+          ),
+          if (_auth.lockCoversSession) const LockScreen(),
+        ],
+      ),
     );
   }
 
@@ -72,7 +111,7 @@ class _MojoAppState extends State<MojoApp> {
     // isSignedIn: the token is valid and the user is known, so sending them to
     // the login form would ask for the password they turned biometrics on to
     // stop typing.
-    if (_auth.isLocked) return const LockScreen();
+    if (_auth.isLocked && !_auth.lockCoversSession) return const LockScreen();
     if (!_auth.isSignedIn) return const LoginScreen();
     // Staff and clients get entirely different shells — a client never sees
     // the management surface at all.

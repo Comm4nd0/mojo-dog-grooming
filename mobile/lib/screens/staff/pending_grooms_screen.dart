@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../constants/app_colors.dart';
 import '../../models/models.dart';
 import '../../services/data_service.dart';
 import '../../services/service_locator.dart';
@@ -57,6 +58,37 @@ class PendingGroomsScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _discard(BuildContext context, GroomSession visit) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete this groom?'),
+        content: Text(
+          '${visit.dogName}, ${formatDate(visit.startedAt)}. It has not '
+          'uploaded, so this phone has the only copy of its card and times. '
+          'This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('KEEP IT'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: TextButton.styleFrom(foregroundColor: AppColors.error),
+            child: const Text('DELETE'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await getIt<DataService>().discardPendingGroom(visit.clientReference!);
+    } catch (error) {
+      if (context.mounted) showSnack(context, error.toString(), isError: true);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final data = getIt<DataService>();
@@ -89,13 +121,15 @@ class PendingGroomsScreen extends StatelessWidget {
                               title: Text(visit.dogName),
                               subtitle: Text(
                                 '${formatDate(visit.startedAt)} · ${formatDuration(visit.totalMinutes)}\n'
-                                '${visit.pendingError ?? 'Waiting to upload'}',
+                                '${visit.pendingError ?? (visit.pendingTrouble == null ? 'Waiting to upload' : '${visit.pendingTrouble} It will be tried again.')}',
                               ),
                             ),
-                            if (visit.pendingError != null)
+                            if (visit.pendingError != null ||
+                                visit.pendingTrouble != null)
                               Wrap(
                                 spacing: 8,
                                 children: [
+                                  if (visit.pendingError != null) ...[
                                   TextButton(
                                     onPressed: store.syncing
                                         ? null
@@ -117,6 +151,16 @@ class PendingGroomsScreen extends StatelessWidget {
                                         : () => _changeDog(context, visit),
                                     child: const Text('CHANGE DOG'),
                                   ),
+                                  ],
+                                  TextButton(
+                                    onPressed: store.syncing
+                                        ? null
+                                        : () => _discard(context, visit),
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: AppColors.error,
+                                    ),
+                                    child: const Text('DELETE'),
+                                  ),
                                 ],
                               ),
                           ],
@@ -126,7 +170,10 @@ class PendingGroomsScreen extends StatelessWidget {
                       ElevatedButton(
                         onPressed: store.syncing
                             ? null
-                            : () => data.syncOffline(refreshSnapshot: true),
+                            : () => data.syncOffline(
+                                refreshSnapshot: true,
+                                retryRejected: true,
+                              ),
                         child: Text(
                           store.syncing ? 'UPLOADING…' : 'RETRY UPLOADS',
                         ),

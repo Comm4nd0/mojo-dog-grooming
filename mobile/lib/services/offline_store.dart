@@ -4,6 +4,8 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../models/models.dart' show matchesPerson;
+
 /// Encrypted, account-specific Doguments snapshot and durable upload queue.
 /// No client account is ever given a staff snapshot. Network/authentication
 /// errors are handled by DataService; storage failure must never mean saved.
@@ -147,25 +149,26 @@ class OfflineStore extends ChangeNotifier {
     if (q['unassigned'] == '1') {
       rows = rows.where((r) => r['dog'] == null).toList();
     }
-    final search = q['search']?.toString().trim().toLowerCase() ?? '';
+    final search = q['search']?.toString().trim() ?? '';
     if (search.isNotEmpty) {
       rows = rows
           .where(
-            (r) =>
-                [
+            (r) => matchesPerson(
+              search,
+              [
+                for (final field in const [
                   'name',
-                  'client_first_name',
                   'client_full_name',
-                  'client_phone',
                   'client_uid',
                   'first_name',
                   'last_name',
                   'uid',
-                  'phone',
                   'email',
-                ].any(
-                  (field) => '${r[field] ?? ''}'.toLowerCase().contains(search),
-                ),
+                ])
+                  r[field]?.toString(),
+              ],
+              phone: (r['client_phone'] ?? r['phone'])?.toString(),
+            ),
           )
           .toList();
     }
@@ -204,10 +207,27 @@ class OfflineStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> reject(String reference, String message) async {
+  /// Take a groom off this device without uploading it. The only way out for
+  /// one the server will never accept, and never done without being asked.
+  Future<void> discard(String reference) {
+    if (syncing) throw StateError('Wait for the current upload to finish.');
+    return remove(reference);
+  }
+
+  /// The server said no to this one, and will again until it is changed.
+  Future<void> reject(String reference, String message) =>
+      _mark(reference, {'error': message, 'trouble': null});
+
+  /// The server fell over on this one. Nothing is known to be wrong with it,
+  /// so it stays as it is and is tried again.
+  Future<void> trouble(String reference, String message) =>
+      _mark(reference, {'trouble': message});
+
+  Future<void> _mark(String reference, Map<String, dynamic> marks) async {
     for (final entry in _pending) {
       if (entry['body']['client_reference'] == reference) {
-        entry['error'] = message;
+        entry.addAll(marks);
+        entry.removeWhere((_, value) => value == null);
       }
     }
     await _persist();
@@ -235,7 +255,9 @@ class OfflineStore extends ChangeNotifier {
       'client_reference': reference,
     };
     if (dogName != null) entry['dog_name'] = dogName;
-    entry.remove('error');
+    entry
+      ..remove('error')
+      ..remove('trouble');
     try {
       await _persist();
     } catch (_) {
