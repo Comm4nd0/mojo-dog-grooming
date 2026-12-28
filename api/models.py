@@ -301,8 +301,12 @@ class Client(models.Model):
         and is why this is nullable rather than a boolean defaulting to False.
         Anything about to publish a photo must treat None as "don't".
         """
-        latest = self.consents.filter(kind=ConsentKind.PHOTOS).first()
-        return latest.agreed if latest else None
+        # `all()` and not `filter()`, so a list that prefetched the consents
+        # does not go back to the database once a row. Newest first either way.
+        for consent in self.consents.all():
+            if consent.kind == ConsentKind.PHOTOS:
+                return consent.agreed
+        return None
 
     UID_PREFIX = 'MOJO-'
 

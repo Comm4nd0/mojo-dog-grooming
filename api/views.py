@@ -778,7 +778,7 @@ class ClientViewSet(StaffWriteOnlyMixin, viewsets.ModelViewSet):
     )
     staff_delete_message = 'Only staff can delete a client record.'
 
-    queryset = Client.objects.all().prefetch_related('dogs')
+    queryset = Client.objects.all().prefetch_related('dogs', 'consents')
     serializer_class = ClientSerializer
     permission_classes = [IsAuthenticated]
 
@@ -1264,7 +1264,7 @@ class DogPhotoViewSet(StaffWriteOnlyMixin, ClientScopedMixin, viewsets.ModelView
 
 class AppointmentViewSet(ClientScopedMixin, viewsets.ModelViewSet):
     queryset = Appointment.objects.select_related('dog', 'dog__client').prefetch_related(
-        'group__appointments__dog',
+        'group__appointments__dog', 'services',
     )
     serializer_class = AppointmentSerializer
     permission_classes = [IsAuthenticated]
@@ -1581,7 +1581,9 @@ class BookingSeriesViewSet(viewsets.ModelViewSet):
 # ── Groom timing ───────────────────────────────────────────────────────
 
 class GroomSessionViewSet(viewsets.ModelViewSet):
-    queryset = GroomSession.objects.select_related('dog', 'invoice').prefetch_related('timings', 'equipment_used')
+    queryset = GroomSession.objects.select_related(
+        'dog', 'invoice', 'appointment',
+    ).prefetch_related('timings', 'equipment_used')
     serializer_class = GroomSessionSerializer
     permission_classes = [IsAdminUser]
 
@@ -1600,6 +1602,13 @@ class GroomSessionViewSet(viewsets.ModelViewSet):
             ))
         visit_type = self.request.query_params.get('visit_type')
         return queryset.filter(visit_type=visit_type) if visit_type else queryset
+
+    def get_serializer_context(self):
+        # Read once for the list, not once for every groom on it.
+        return {
+            **super().get_serializer_context(),
+            'booking_buffer': AppSettings.get().groom_time_buffer_minutes or 0,
+        }
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
