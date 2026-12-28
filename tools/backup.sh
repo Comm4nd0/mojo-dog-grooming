@@ -62,6 +62,7 @@ fi
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+trap 'rm -f "$BACKUP_DIR"/.partial-*-"$STAMP".*' EXIT
 
 echo "=== backup $STAMP ${LABEL:+($LABEL)} ==="
 
@@ -80,16 +81,20 @@ if docker compose -f "$COMPOSE_FILE" ps --services --filter status=running | gre
     docker compose -f "$COMPOSE_FILE" exec -T db \
         pg_dump -U "${PGUSER:-mojo}" -d "${PGDB:-mojo}" --clean --if-exists \
         < /dev/null \
-        | gzip -9 > "$BACKUP_DIR/db-$STAMP.sql.gz"
+        | gzip -9 > "$BACKUP_DIR/.partial-db-$STAMP.sql.gz"
 
     # A dump that failed mid-write still leaves a valid gzip of very little.
     # `set -o pipefail` catches pg_dump exiting non-zero; this catches it
     # exiting zero having produced nothing useful.
-    DB_BYTES=$(stat -c %s "$BACKUP_DIR/db-$STAMP.sql.gz")
+    DB_BYTES=$(stat -c %s "$BACKUP_DIR/.partial-db-$STAMP.sql.gz")
     if [ "$DB_BYTES" -lt 1000 ]; then
         echo "ERROR: database dump is only ${DB_BYTES} bytes — refusing to call that a backup" >&2
         exit 1
     fi
+    # Named as a backup only once it is one. Writing straight to the final
+    # name left a half-finished dump as the newest file in the directory,
+    # which is the one somebody would reach for.
+    mv "$BACKUP_DIR/.partial-db-$STAMP.sql.gz" "$BACKUP_DIR/db-$STAMP.sql.gz"
     echo "  db     $(du -h "$BACKUP_DIR/db-$STAMP.sql.gz" | cut -f1)"
 else
     # First deploy: nothing to dump yet, and that must not fail the run.
@@ -102,7 +107,15 @@ FILE_DIRS=()
 [ -d media ] && FILE_DIRS+=(media)
 
 if [ ${#FILE_DIRS[@]} -gt 0 ]; then
-    tar -czf "$BACKUP_DIR/files-$STAMP.tar.gz" "${FILE_DIRS[@]}"
+    # tar exits 1 when a file changed while it was being read, which a photo
+    # uploaded mid-archive will do; the archive is still good. 2 is a failure.
+    TAR_STATUS=0
+    tar -czf "$BACKUP_DIR/.partial-files-$STAMP.tar.gz" "${FILE_DIRS[@]}" || TAR_STATUS=$?
+    if [ "$TAR_STATUS" -gt 1 ]; then
+        echo "ERROR: archiving the uploaded files failed (tar exit $TAR_STATUS)" >&2
+        exit 1
+    fi
+    mv "$BACKUP_DIR/.partial-files-$STAMP.tar.gz" "$BACKUP_DIR/files-$STAMP.tar.gz"
     echo "  files  $(du -h "$BACKUP_DIR/files-$STAMP.tar.gz" | cut -f1) (${FILE_DIRS[*]})"
 else
     echo "  files  skipped — no private-media/ or media/ yet"

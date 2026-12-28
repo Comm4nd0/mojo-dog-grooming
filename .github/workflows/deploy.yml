@@ -88,6 +88,13 @@ jobs:
           # Note this runs the *previous* checkout's copy of the script, since
           # it happens before the pull. That is the right way round: the backup
           # protecting a deploy should not itself be part of what is changing.
+          #
+          # The rollback point is cleared first and written only once the
+          # backup has worked. A backup that fails has changed nothing, so
+          # there is nothing to roll back - but the file still held the
+          # revision from *before* the one now running, and the rollback step
+          # would have put that older code over the live schema.
+          rm -f "$BACKUP_DIR/previous-sha"
           ./tools/backup.sh --label pre-deploy
 
           # Remember what to roll back to, before deploy.sh pulls over it.
@@ -137,6 +144,11 @@ jobs:
           docker compose -f docker-compose.prod.yml exec -T web \
             python manage.py migrate --check < /dev/null
           echo "schema is up to date"
+
+          # This deploy is good, so there is nothing left to roll back to. Left
+          # in place, a later run that failed before it even connected would
+          # find this and roll a healthy server back past the current release.
+          rm -f "$BACKUP_DIR/previous-sha"
           REMOTE
         env:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER || 'root' }}
@@ -157,7 +169,7 @@ jobs:
           BACKUP_DIR=/root/backups/mojo-dog-grooming
 
           if [ ! -f "$BACKUP_DIR/previous-sha" ]; then
-            echo "no previous revision recorded — not rolling back" >&2
+            echo "the deploy never started, so the server is still running what it was — not rolling back" >&2
             exit 1
           fi
           PREVIOUS_SHA=$(cat "$BACKUP_DIR/previous-sha")
