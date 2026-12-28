@@ -15,6 +15,17 @@ either on TestFlight or waiting for the first tag.
 
 ## [Unreleased]
 
+- Signing out on one phone or tablet no longer signs you out on the others.
+
+- The app now locks again after five minutes in the background, if you have turned
+  on fingerprint or face unlock.
+
+- Behind the counter, repeat bookings carry on for as long as they are wanted, and can
+  be changed or stopped from More. Leaving a form with changes on it asks first.
+
+- Behind the counter, a family groomed together gets one invoice that names what was
+  done, and grooms with no invoice yet are listed.
+
 - Behind the counter, a note written on a booking now comes up when that groom
   starts, for every dog in the visit, and bookings with a note are marked in the diary.
 

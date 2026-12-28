@@ -24,6 +24,12 @@ something should be done here, look at how p4td does it.
 ```
 api/                  Django app — models, serializers, views, scheduling, tests
   auth_backends.py    sign in with a username or an email, either case
+  authentication.py   one token per device, so signing out signs out one phone
+  intake.py           turning a reviewed intake form into records
+  invoicing.py        the draft invoice a finished groom card prepares
+  series.py           keeping a repeating booking's diary entries in step
+  search.py           finding people by full name or phone, however it is typed
+  signals.py          deleting the file when its record is deleted
   passwords.py        issuing, addressing and delivering reset links
 mojo_backend/         settings, urls, wsgi
 docs/
@@ -55,16 +61,17 @@ mobile/lib/
 Backend:
 ```bash
 python manage.py migrate && python manage.py seed_breeds
-python manage.py test api        # 506 tests
+python manage.py test api        # 566 tests
 python manage.py runserver 0.0.0.0:8000
 python manage.py accounts        # who can sign in — usernames live only in the DB
 python manage.py reset_link jess # a way back in when the superuser is locked out
+python manage.py orphaned_files  # uploads no record points at. Lists, never deletes
 ```
 
 Mobile:
 ```bash
 cd mobile && flutter pub get
-flutter analyze && flutter test  # 353 tests
+flutter analyze && flutter test  # 392 tests
 flutter run --dart-define=MOJO_API_BASE=http://192.168.1.20:8000/api
 ```
 
@@ -181,7 +188,7 @@ staff-only field withheld from a client.
 
 On both sides of the wire:
 - Django — nullable, and nothing coerces on the way in. `IntakeSubmissionViewSet.approve`
-  reads through `_tristate()`; it used to do `bool(entry.get('is_neutered', False))`, which
+  reads through `tristate()` in `api/intake.py`; it used to do `bool(entry.get('is_neutered', False))`, which
   put "didn't say" straight back to "intact".
 - `templates/intake/form.html` — a checkbox cannot express three states, so it is three
   radios, **none pre-selected**. A pre-ticked "Not sure" is as invented as a pre-ticked "No".
@@ -634,12 +641,19 @@ shape rather than inventing a second one:
   `PasswordResetRequest` for Jess — **not** an automatic email — and the public
   endpoint answers identically whether or not the identifier matched. Confirming
   "no such account" would make it a way to find out who Jess's clients are.
-- Issuing voids the account's outstanding links; using one deletes the account's
-  DRF tokens, because a reset is usually "someone else has my password" and changing
+- Issuing voids the account's outstanding links; using one signs the account out
+  everywhere (`sign_out_everywhere()`), because a reset is usually "someone else has my password" and changing
   it alone leaves their session working.
 - `IsSuperUser`, not `IsAdminUser`. `is_staff` opens the management surface; handing
   out a reset link takes over an account, so it sits with the `UserProfile`
   capability flags on the superuser side.
+
+**A sign-in is a `DeviceToken`, one per phone.** DRF's own `Token` is one row per *account*, so
+signing out on the iPad signed Jess out of the phone in her hand mid-groom. Old shared tokens
+still work until their account signs out everywhere, so no update has signed anyone out.
+`mojo_backend/urls.py` names the five djoser routes the app uses and nothing else: including
+`djoser.urls` whole also publishes account deletion, username changes and an emailed reset that
+goes round everything above.
 
 Two traps met on the way:
 
@@ -681,6 +695,11 @@ Four things that have to stay true:
   that cannot pass, with no escape, is an account nobody can reach again. Turning
   biometrics *on* prompts first for the same reason.
 
+**It locks again after five minutes in the background** (`relockAfter`), not only when the app
+is opened cold. The lock is drawn *over* the navigator rather than replacing it, so a half
+filled-in form is still there afterwards. Shorter would ask for a finger every time she
+answered the phone.
+
 Android needs `FlutterFragmentActivity` (the plugin's prompt is a fragment; on a
 plain `FlutterActivity` it builds fine and fails at the first unlock) and iOS needs
 `NSFaceIDUsageDescription`.
@@ -703,6 +722,12 @@ Two things that bite on this page specifically:
   about **0.12 CSS px** — invisible. They need `vector-effect: non-scaling-stroke`.
 - Loading the page and submitting it use **separate throttle scopes**. Sharing one would let
   ordinary reloading exhaust the budget and lock a client out of sending their details.
+
+**A form from somebody already on file updates them; it does not make them twice.** That is the
+only kind the app can send, and approving one used to drop the new phone number and duplicate
+every dog. `api/intake.py` has the rule: contact details are the owner's, so theirs replace
+hers and a blank changes nothing; the dog's record is Jess's, so gaps are filled and anything
+that differs is added to the dog's notes under the form's date.
 
 The page is written against Jess's paper Grooming Booking Card, transcribed in
 `docs/paper-cards.md` along with the two ongoing record cards. That file is the spec — read it
@@ -985,8 +1010,8 @@ Four things that are easy to get wrong:
 
 - **`Appointment.save()` cannot read `self.services`.** On a create there is no pk yet, and
   DRF sets many-to-manys *after* `.save()`. Resolution happens in `apply_service_defaults()`,
-  called once the relation exists — from the serializer, from `BookingSeriesViewSet._materialise`
-  and from the admin's `save_related()`. Miss `_materialise` and a standing nail-trim series
+  called once the relation exists — from the serializer, from `fill()` in `api/series.py`
+  and from the admin's `save_related()`. Miss `fill()` and a standing nail-trim series
   blocks out three hours a fortnight forever.
 - **`save()` only defaults on insert.** It used to default on every save, so
   `apply_service_defaults` would carefully work out "no price" and `save()` would immediately
@@ -1001,6 +1026,27 @@ Four things that are easy to get wrong:
 
 `Dog.default_services` is **not** staff-only: it is what the owner asked for, and a client
 needs it to request the right kind of booking.
+
+**A booking is re-priced only when the dog or the services change.** Moving it, noting it or
+changing its length leaves the quote alone: the quote is what the owner was told.
+
+## A repeating booking is a rule, and only takes back what it made
+
+`BookingSeries` makes ordinary appointments, which Jess then moves, notes and cancels one at a
+time. `api/series.py` keeps the two in step. It used to fill 26 weeks once and stop, so a
+standing client quietly dropped out of the diary after six months, and editing or stopping one
+left every old booking behind.
+
+- **`untouched()` is the whole rule.** An edit or a stop replaces only future bookings still
+  exactly as the series made them. One that has been confirmed, cancelled, moved, noted, put in
+  a visit, asked about or billed is somebody's decision about that day and stays.
+- **`top_up()` runs when staff list the diary**, so nothing has to be scheduled on the host.
+  `filled_until` is how far a series has been filled, not the date of its last booking: a
+  booking Jess deleted must not be put back.
+- **`duration_minutes` null means worked out from the dog and services each time.** The app
+  sends it only when she set a length herself.
+- The screen is More → Repeat bookings, and a booking that came from one links to it. It sends
+  only the fields that changed, and says how many bookings were replaced.
 
 ## The groom timer outlives its screen
 
@@ -1287,6 +1333,11 @@ because `load_silhouette_svg` reads `dog_silhouette.svg` off disk **at runtime**
 page renders with no dog and nothing in the log. Listed as individual subdirectories rather than
 `mobile/` plus a `!` re-inclusion for exactly that reason.
 
+**Deleting the record deletes the file** (`api/signals.py`), after the transaction commits.
+Django does not do this, so a deleted photo stayed on its public link and a deleted scan stayed
+in `private-media`. What was left from before is listed by `manage.py orphaned_files`, which has
+no delete option on purpose.
+
 One trap found by its own test: **DRF turns a missing boolean into `False` for multipart form
 data.** `visible_to_client` arrived `False` on every upload, so every document Jess filed would
 have been invisible to the client — silently, and the opposite of the point.
@@ -1307,6 +1358,13 @@ can be deleted at all (`perform_destroy`), and a draft has never been sent, so n
 quoted it. Anything sent or paid must be voided instead, precisely so its number stays used up.
 `save()` retries on `IntegrityError` because read-then-write races, and the unique index is the
 real guarantee.
+
+**A finished groom card prepares one draft** (`api/invoicing.py`). One household visit for one
+owner is one invoice with a line a dog. The line names the services, not always "Full groom". A
+nails visit is billed at `nail_visit_price`, or says "Price needed" when that is not set.
+**One booking is on one live invoice**: `InvoiceSerializer` refuses a second, and voiding the
+first frees it. Grooms nothing was prepared for are `?uninvoiced=1`, listed on the Invoices
+screen.
 
 **`ApiClient` now has a timeout** (20s, 90s for uploads and downloads). There was none, and the
 failure it left open is the likeliest one here: a phone that has drifted out of range of the
@@ -1384,6 +1442,10 @@ after the `Tests` workflow goes green. Same shape as `luma-tech-solutions` on th
 box, deliberately — one pattern to learn rather than two. `./deploy.sh` by hand still
 works and is still the first-deploy path.
 
+**CI runs on Postgres 16 with `requirements-prod.txt`**, because SQLite accepts things Postgres
+refuses. To do the same locally, set `DATABASE_URL`. The pins no longer match p4td: the shared
+versions had over a hundred published advisories, and p4td still needs the same update.
+
 Four things about it that are not obvious:
 
 - **The gate is `workflow_run` on the whole `Tests` workflow**, not a copy of its backend
@@ -1426,9 +1488,8 @@ behind, which is what the nightly cron in that header is for.
 
 **Nothing was watching production before `SENTRY_DSN`.** A push to main deploys unattended,
 so an unhandled 500 went to gunicorn's stdout, sat in `docker logs`, and surfaced when Jess
-phoned. `sentry-sdk` is in `requirements-prod.txt`, not `requirements.txt` — that file is
-pinned to match p4td and adding to it obliges the other project too — and settings.py never
-imports it without a DSN. `send_default_pii` is **off and must stay off**: this app is almost
+phoned. `sentry-sdk` is in `requirements-prod.txt`, not `requirements.txt`, because nothing in
+dev needs it, and settings.py never imports it without a DSN. `send_default_pii` is **off and must stay off**: this app is almost
 entirely personal data, and attaching request bodies and user details to every event would
 copy Jess's client list to a third party by a different route.
 
@@ -1495,6 +1556,20 @@ rail layout shows, minimum 400×600). Three things worth knowing:
   `flutter run -d macos` from the repo, which also happens to be the first machine that
   can *compile* it: the target was scaffolded and configured on Linux, where `flutter build
   macos` cannot run. Verify there before claiming it works.
+
+## Typing is not thrown away
+
+`UnsavedChangesGuard` in `widgets/common.dart` asks before a form with changes on it is left. It
+compares the form's own save body with what it opened as, so opening a record to look at it
+never costs a question. The dog, client, breed and visit forms have it; a card on the clock does
+not, because the timer keeps that one. `trySave()` beside it is for a switch or one-box prompt
+with no form to stay on: a failure there used to say nothing.
+
+**Offline grooms upload past a stuck one.** One the server refuses is marked with why and waits
+for RETRY or DELETE in Saved grooms; the rest carry on.
+
+**Lists are pinned on query count** (`api/test_review_speed.py`): a longer list must not cost
+more queries. A new serializer field that reads a relation needs the matching prefetch.
 
 ## Host constraints
 
