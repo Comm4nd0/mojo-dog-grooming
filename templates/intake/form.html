@@ -221,7 +221,7 @@
     </div>
 
     <fieldset>
-      <legend>How would you like {{ '{' }}name{{ '}' }} groomed?</legend>
+      <legend>How would you like them groomed?</legend>
       <p class="hint">Leave anything blank if you'd rather we advise.</p>
       {% for key, label in preference_fields %}
         <div class="field">
@@ -455,11 +455,13 @@
       });
     }
 
-    block.querySelector('.add-area').addEventListener('click', function () {
+    // Files whatever is painted and typed. Returns what is missing, or null
+    // once it is saved, so sending the form can run the same check.
+    block._saveArea = function () {
       var reasonEl = block.querySelector('[data-f=area_reason]');
       var cells = grid ? selectedRefs(grid) : [];
-      if (!cells.length) { return flash('Tap the areas on the dog first.'); }
-      if (!reasonEl.value.trim()) { return flash('Please tell us why that area is sensitive.'); }
+      if (!cells.length) { return 'Tap the areas on the dog first.'; }
+      if (!reasonEl.value.trim()) { return 'Please tell us why that area is sensitive.'; }
 
       block._areas.push({ grid_cells: cells, reason: reasonEl.value.trim() });
       reasonEl.value = '';
@@ -468,6 +470,18 @@
       });
       countEl.textContent = 'Nothing selected';
       renderAreas(block);
+      return null;
+    };
+
+    // Painted or typed, and not saved yet.
+    block._areaPending = function () {
+      return (grid ? selectedRefs(grid).length > 0 : false) ||
+        block.querySelector('[data-f=area_reason]').value.trim() !== '';
+    };
+
+    block.querySelector('.add-area').addEventListener('click', function () {
+      var problem = block._saveArea();
+      if (problem) flash(problem);
     });
 
     block.querySelector('.remove-dog').addEventListener('click', function () {
@@ -567,6 +581,20 @@
   document.getElementById('intake-form').addEventListener('submit', function (e) {
     e.preventDefault();
     banner.hidden = true;
+
+    // A sore area marked but never "saved" used to be left out without a
+    // word: the owner saw a thank-you and the salon never saw the hip. So it
+    // is saved for them, and if half of it is missing they are asked.
+    var blocks = dogsEl.querySelectorAll('.dog-block');
+    for (var i = 0; i < blocks.length; i++) {
+      if (!blocks[i]._areaPending()) continue;
+      var problem = blocks[i]._saveArea();
+      if (problem) {
+        flash(problem);
+        blocks[i].querySelector('.dog-picker').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+    }
 
     var payload = collect();
     if (!payload.first_name) return flash('Please tell us your first name.');
